@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Proof Navigator · Demo.oddSum_eq_sq</title>
+<!-- ai-proof-navigator board: self-contained, no network access. Data is embedded below. -->
+<script>/* theme before the first paint, so a dark board does not flash light */
+try { const t = new URLSearchParams(location.hash.slice(1)).get("theme") || localStorage.getItem("pg-board.theme"); if (t === "dark" || t === "light") document.documentElement.dataset.theme = t; } catch (_) {}
+</script>
+<style>
+:root{
+  --bg:#f4f5f8;--panel:#ffffff;--panel2:#fafbfc;--ink:#1c2230;--ink2:#3a4254;--muted:#6b7385;--line:#e2e5eb;--line2:#d3d8e1;
+  --accent:#3b6fe0;--accent-soft:rgba(59,111,224,.12);--shadow:0 1px 2px rgba(20,25,40,.06),0 4px 14px rgba(20,25,40,.06);
+  --s-proved:#2e9d5b;--s-library:#1b8a8a;--s-informal:#7d6fd0;--s-open:#d6901a;--s-external:#3d7bd9;--s-refuted:#d64545;--s-archived:#9aa0aa;
+  --c-success:#2e9d5b;--c-partial:#d6901a;--c-fail:#d64545;--c-refuted:#a3243b;--c-ceiling:#b5651d;--c-covered:#3d7bd9;
+  --c-shelved:#8a8f99;--c-retracted:#9b59b6;--c-process:#5f7d8c;--c-info:#5b8def;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+}
+:root{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark;
+  --bg:#12151c;--panel:#1a1e27;--panel2:#1f2430;--ink:#e6e9f0;--ink2:#c3c8d4;--muted:#8d95a7;--line:#2b313d;--line2:#363d4b;
+  --accent:#6e98ff;--accent-soft:rgba(110,152,255,.16);--shadow:0 1px 2px rgba(0,0,0,.3),0 6px 18px rgba(0,0,0,.25);
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;
+  --bg:#12151c;--panel:#1a1e27;--panel2:#1f2430;--ink:#e6e9f0;--ink2:#c3c8d4;--muted:#8d95a7;--line:#2b313d;--line2:#363d4b;
+  --accent:#6e98ff;--accent-soft:rgba(110,152,255,.16);--shadow:0 1px 2px rgba(0,0,0,.3),0 6px 18px rgba(0,0,0,.25);
+}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:13px/1.5 var(--sans)}
+button{font:inherit;color:inherit}
+#app{display:grid;grid-template-rows:auto 1fr;grid-template-columns:minmax(0,1fr);height:100vh}
+/* ---------- header ---------- */
+header{display:flex;align-items:center;gap:14px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+.brand{display:flex;flex-direction:column;flex:0 1 auto;min-width:180px;max-width:420px}
+.brand h1{font-size:15px;margin:0;font-weight:650;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brand .sub{color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border:1px solid var(--line);border-radius:999px;background:var(--panel2);
+  font-size:12px;cursor:pointer;user-select:none;transition:background .2s,border-color .2s,opacity .2s,transform .15s}
+.chip:hover{border-color:var(--line2);transform:translateY(-1px)}
+.chip.off{opacity:.38}
+.chip .dot{width:8px;height:8px;border-radius:50%}
+.chip b{font-weight:650}
+.chip.static{cursor:default}.chip.static:hover{transform:none}
+.spacer{flex:1}
+.hchips{flex:1 1 auto;min-width:0;display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}
+.search{flex:none}
+.search{position:relative}
+.search input{width:210px;padding:6px 10px 6px 28px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--ink);outline:none;transition:border-color .2s,width .25s}
+.search input:focus{border-color:var(--accent);width:260px}
+.search svg{position:absolute;left:8px;top:8px;opacity:.5}
+.btn{padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);cursor:pointer;transition:background .2s,border-color .2s}
+.btn:hover{border-color:var(--accent);background:var(--accent-soft)}
+/* ---------- layout ---------- */
+main{display:grid;grid-template-columns:330px 1fr 0px;min-height:0}
+main.with-detail{grid-template-columns:330px 1fr 400px}
+#outline{border-right:1px solid var(--line);background:var(--panel);overflow:auto;min-height:0}
+#center{position:relative;min-height:0;display:grid;grid-template-rows:auto 1fr}
+#detail{border-left:1px solid var(--line);background:var(--panel);overflow:auto;min-height:0}
+/* ---------- tabs ---------- */
+.tabs{display:flex;gap:2px;padding:8px 12px 0;background:var(--bg)}
+.tab{padding:6px 14px;border-radius:8px 8px 0 0;cursor:pointer;color:var(--muted);border:1px solid transparent;border-bottom:none;position:relative;transition:color .2s,background .2s}
+.tab.on{color:var(--ink);background:var(--panel);border-color:var(--line)}
+.tab .n{font-size:11px;color:var(--muted);margin-left:4px}
+.view{position:relative;background:var(--panel);border-top:1px solid var(--line);min-height:0;overflow:hidden}
+.view.scroll{overflow:auto}
+.view[hidden]{display:none}
+/* ---------- outline ---------- */
+.o-head{padding:10px 14px 6px;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;position:sticky;top:0;background:var(--panel);z-index:2;border-bottom:1px solid var(--line)}
+.o-head .spacer{flex:1}
+.hchips{flex:1 1 auto;min-width:0;display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}
+.search{flex:none}
+.o-head a{color:var(--accent);cursor:pointer;white-space:nowrap}
+.grp{border-bottom:1px solid var(--line)}
+.grp-h{display:grid;grid-template-columns:16px 1fr auto;gap:6px;align-items:center;width:100%;padding:9px 12px;border:0;background:none;cursor:pointer;text-align:left}
+.grp-h:hover{background:var(--panel2)}
+.grp-h .lab{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grp-h .cnt{color:var(--muted);font-size:11.5px}
+.bar{grid-column:2/4;height:5px;border-radius:3px;overflow:hidden;display:flex;background:var(--line)}
+.bar i{display:block;height:100%;transition:width .4s}
+.chev{width:12px;height:12px;transition:transform .25s cubic-bezier(.2,.8,.2,1);opacity:.55}
+.open>.grp-h .chev,.row.open .chev{transform:rotate(90deg)}
+.coll{display:grid;grid-template-rows:0fr;transition:grid-template-rows .3s cubic-bezier(.2,.8,.2,1)}
+.coll>div{overflow:hidden;min-height:0}
+.open>.coll{grid-template-rows:1fr}
+.row{display:grid;grid-template-columns:14px 10px auto 1fr auto;gap:7px;align-items:center;padding:5px 12px 5px 18px;cursor:pointer;border-left:3px solid transparent;transition:background .15s,border-color .2s}
+.row:hover{background:var(--panel2)}
+.row.sel{background:var(--accent-soft);border-left-color:var(--accent)}
+.row.hide{display:none}
+.row .sd{width:9px;height:9px;border-radius:50%}
+.row .rid{font:11px var(--mono);color:var(--muted)}
+.row .rl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .tw{width:14px;height:14px;display:grid;place-items:center;border-radius:4px}
+.row .tw:hover{background:var(--line)}
+.row .tw.nomore{visibility:hidden}
+.badges{display:flex;gap:4px}
+.bdg{font-size:10.5px;padding:0 5px;border-radius:6px;line-height:16px;font-weight:600;color:#fff}
+.lvl{font:600 10.5px var(--mono);padding:0 5px;border-radius:5px;border:1px solid var(--line2);color:var(--ink2);line-height:16px}
+.att-mini{padding:2px 12px 8px 52px}
+.att-mini .am{display:grid;grid-template-columns:8px 1fr;gap:7px;align-items:baseline;padding:2px 0;color:var(--ink2);font-size:12px;cursor:pointer}
+.att-mini .am:hover{color:var(--accent)}
+.att-mini .am i{width:8px;height:8px;border-radius:2px;display:block;transform:translateY(1px)}
+/* ---------- graph ---------- */
+#svg{width:100%;height:100%;display:block;cursor:grab;background:
+  radial-gradient(circle at 1px 1px,var(--line) 1px,transparent 0) 0 0/22px 22px}
+#svg.dragging{cursor:grabbing}
+.gblock rect.bg{fill:var(--panel2);stroke:var(--line2);stroke-width:1}
+.gblock .gh{cursor:pointer}
+.gblock .gh:hover rect.hbg{fill:var(--accent-soft)}
+.gblock text{fill:var(--ink)}
+.gblock .gl{font-weight:650;font-size:13px}
+.gblock .gc{fill:var(--muted);font-size:11.5px}
+.node{cursor:pointer}
+.node rect.card{fill:var(--panel);stroke:var(--line2);stroke-width:1;transition:stroke .2s,stroke-width .2s}
+.node:hover rect.card{stroke:var(--accent);stroke-width:1.6}
+.node.sel rect.card{stroke:var(--accent);stroke-width:2.4}
+.node text{fill:var(--ink)}
+.node .nid{font:10.5px var(--mono);fill:var(--muted)}
+.node .nl{font-size:12.5px;font-weight:600}
+.node .nb{font-size:10.5px;font-weight:700}
+.node .root-ring{fill:none;stroke:var(--accent);stroke-width:1.5;stroke-dasharray:3 3}
+.node .halo{fill:none;stroke:var(--accent);stroke-width:3;opacity:0}
+.node.pick .halo{animation:pulse 1.8s ease-out infinite}
+@keyframes pulse{0%{opacity:.75;stroke-width:2}100%{opacity:0;stroke-width:14}}
+.node.match rect.card{stroke:#e0a400;stroke-width:2.4}
+.edge.dim,.gblock.dim{opacity:.16}
+.edge path{fill:none;stroke-width:1.4;transition:stroke .2s,stroke-width .2s}
+.edge .lk{stroke:var(--muted);opacity:.55}
+.edge.verified .lk{stroke:var(--s-proved);opacity:.7}
+.edge.sketch .lk{stroke-dasharray:5 4}
+.edge.broken .lk{stroke:var(--s-refuted);stroke-dasharray:2 3}
+.edge.cross .lk{opacity:.45}
+.edge.hl .lk{stroke:var(--accent);stroke-width:2.2;opacity:1;stroke-dasharray:7 5;animation:flow .9s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-24}}
+.edge circle.j{fill:var(--panel);stroke:var(--ink2);stroke-width:1.3;cursor:pointer}
+.edge.verified circle.j{stroke:var(--s-proved);fill:var(--s-proved)}
+.edge.broken circle.j{stroke:var(--s-refuted)}
+.edge.hl circle.j{stroke:var(--accent);fill:var(--accent)}
+.edge .ah{fill:var(--line2)}
+.edge.verified .ah{fill:var(--s-proved)}
+.edge.hl .ah{fill:var(--accent)}
+.zoomctl{position:absolute;right:14px;top:12px;display:flex;flex-direction:column;gap:6px;z-index:3}
+.zoomctl button{width:32px;height:32px;border-radius:9px;border:1px solid var(--line);background:var(--panel);box-shadow:var(--shadow);cursor:pointer;font-size:15px}
+.zoomctl button:hover{border-color:var(--accent)}
+.gtools{position:absolute;left:14px;top:12px;display:flex;gap:6px;z-index:3}
+.gtools .btn{background:var(--panel);box-shadow:var(--shadow)}
+.legend{position:absolute;left:14px;bottom:14px;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:8px 12px;font-size:11.5px;z-index:3;max-width:560px}
+.legend summary{cursor:pointer;color:var(--muted);list-style:none}
+.legend summary::-webkit-details-marker{display:none}
+.legend .lg{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:6px}
+.legend .li{display:flex;align-items:center;gap:5px;white-space:nowrap}
+.legend .li i{width:9px;height:9px;border-radius:50%;display:block}
+.legend svg{display:block}
+#tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--panel);padding:6px 9px;border-radius:7px;font-size:12px;max-width:380px;opacity:0;transition:opacity .15s;z-index:5;line-height:1.45}
+.minimap{position:absolute;right:14px;bottom:14px;width:170px;height:104px;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);z-index:3;overflow:hidden}
+main.with-detail .minimap{display:none}
+.minimap{transition:opacity .3s}
+.minimap rect.vw{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.2}
+/* ---------- detail ---------- */
+.d-wrap{padding:16px 18px 40px;animation:slidein .35s cubic-bezier(.2,.8,.2,1)}
+@keyframes slidein{from{transform:translateX(18px);opacity:0}to{transform:none;opacity:1}}
+.d-top{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.d-top .x{margin-left:auto;border:0;background:none;cursor:pointer;font-size:18px;color:var(--muted)}
+.d-id{font:12px var(--mono);color:var(--muted)}
+.st{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:1px 8px;border-radius:999px;color:#fff;font-weight:600}
+h2.d-title{font-size:16px;margin:4px 0 10px;line-height:1.4}
+.sec{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+.sec>h3{font-size:12px;color:var(--muted);margin:0 0 8px;font-weight:600;letter-spacing:.3px;display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none}
+.sec>h3 .chev{width:11px;height:11px}
+.sec.open>h3 .chev{transform:rotate(90deg)}
+.txt{white-space:pre-wrap;word-break:break-word;color:var(--ink2)}
+.mono{font-family:var(--mono);font-size:11.5px}
+pre.goal{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:7px 9px;margin:4px 0;font:11.5px/1.45 var(--mono);color:var(--ink2)}
+.kv{display:grid;grid-template-columns:1fr;gap:1px;font-size:12.5px}
+.kv dt{color:var(--muted);font-size:11.5px;margin-top:6px}
+.kv dd{margin:0;white-space:pre-wrap;word-break:break-word;color:var(--ink2)}
+.pbar{display:grid;grid-template-columns:90px 1fr 42px;gap:8px;align-items:center;margin:4px 0;font-size:12px}
+.pbar .t{height:7px;border-radius:4px;background:var(--line);overflow:hidden}
+.pbar .t i{display:block;height:100%;background:var(--accent);border-radius:4px;transition:width .6s cubic-bezier(.2,.8,.2,1)}
+.route{border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin:6px 0;background:var(--panel2)}
+.route .rh{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);flex-wrap:wrap}
+.route .rt{margin-top:5px;display:flex;flex-wrap:wrap;gap:5px}
+.nchip{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:999px;border:1px solid var(--line2);background:var(--panel);font-size:11.5px;cursor:pointer;transition:border-color .2s}
+.nchip:hover{border-color:var(--accent)}
+.nchip i{width:7px;height:7px;border-radius:50%;display:block}
+.acard{border:1px solid var(--line);border-left:4px solid var(--c-fail);border-radius:8px;padding:7px 10px;margin:7px 0;background:var(--panel2)}
+.acard .ah1{display:flex;gap:6px;align-items:center;font-size:12px;flex-wrap:wrap}
+.acard .ah1 .lab{font-weight:650}
+.acard .ah1 .meta{color:var(--muted);margin-left:auto;font-size:11px}
+.acard .at{margin-top:3px;font-weight:600;font-size:12.5px}
+.acard .more{display:grid;grid-template-rows:0fr;transition:grid-template-rows .3s cubic-bezier(.2,.8,.2,1)}
+.acard .more>div{overflow:hidden;min-height:0}
+.acard.open .more{grid-template-rows:1fr}
+.acard .afoot{display:flex;align-items:center;gap:8px;margin-top:5px;min-width:0}.acard .afoot .nchip{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.acard .tg{font-size:11.5px;color:var(--accent);cursor:pointer;white-space:nowrap}
+.acard .kv{margin-top:6px}
+/* ---------- attempts & plans views ---------- */
+.lst{padding:14px 18px 40px;max-width:1080px}
+.lst .bar2{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.lgrp{margin:6px 0 14px}
+.lgrp>.lh{display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 0;font-weight:650}
+.lgrp>.lh .cnt{font-weight:400;color:var(--muted);font-size:12px}
+.lgrp.open>.lh .chev{transform:rotate(90deg)}
+.lgrp .coll>div{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:0 12px}
+.lgrp.open>.coll{grid-template-rows:1fr}
+.pcard{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0;background:var(--panel2)}
+.pcard h4{margin:0 0 4px;font-size:13.5px}
+.empty{color:var(--muted);padding:30px;text-align:center}
+.note{font-size:11.5px;color:var(--muted);margin:4px 0 10px}
+.fade-in{animation:fadein .35s ease-out both}
+@keyframes fadein{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+#outline{grid-column:1}#center{grid-column:2}#detail{grid-column:3}
+@media (max-width:1180px){main{grid-template-columns:270px 1fr 0px}main.with-detail{grid-template-columns:270px 1fr 340px}}
+@media (max-width:820px){main{grid-template-columns:0 1fr 0}main.with-detail{grid-template-columns:0 1fr 320px}#outline{visibility:hidden}.legend{display:none}}
+/* ---------- settings ---------- */
+#outline{padding-bottom:58px}
+#b-set{position:fixed;left:12px;bottom:12px;z-index:20;display:flex;align-items:center;gap:7px;padding:7px 12px;background:var(--panel);box-shadow:var(--shadow)}
+#b-set svg{transition:transform .35s}#b-set[aria-expanded=true] svg{transform:rotate(60deg)}
+#b-set[aria-expanded=true]{border-color:var(--accent)}
+#settings{position:fixed;left:12px;bottom:56px;z-index:21;width:306px;max-width:calc(100vw - 24px);padding:12px 14px;background:var(--panel);border:1px solid var(--line2);border-radius:12px;box-shadow:0 8px 30px rgba(10,15,30,.22);animation:fadein .18s}
+#settings[hidden]{display:none}
+#settings h3{margin:0 0 8px;font-size:13px}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--panel2)}
+.seg button{border:0;background:none;padding:4px 10px;cursor:pointer;white-space:nowrap;color:var(--ink2);font-size:12px}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.set-keys{margin-top:8px;padding-top:8px;border-top:1px solid var(--line);color:var(--muted);font-size:11.5px}
+.no-map .minimap{display:none}
+.no-motion *,.no-motion *::before,.no-motion *::after{transition:none!important;animation:none!important}
+@media (max-width:820px){.view.scroll{padding-bottom:58px}header{flex-wrap:wrap;gap:8px 12px}header .brand{flex:1 1 180px;min-width:0}header .search{flex:0 1 150px;min-width:0}header .search input,header .search input:focus{width:100%}header .hchips{order:3;flex-basis:100%}.tab{padding:6px 9px;white-space:nowrap}}
+@media (max-width:560px){main.with-detail{grid-template-columns:0 0 1fr}}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+  <div class="brand"><h1 id="h-title"></h1><div class="sub" id="h-sub"></div></div>
+  <div class="hchips"><div class="chips" id="h-status"></div><div class="chips" id="h-score"></div></div>
+  <div class="search">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="q" autocomplete="off">
+  </div>
+</header>
+<main id="main">
+  <aside id="outline"></aside>
+  <section id="center">
+    <div class="tabs" id="tabs">
+      <div class="tab on" data-v="graph"><span id="t-graph"></span></div>
+      <div class="tab" data-v="attempts"><span id="t-att"></span><span class="n" id="n-att"></span></div>
+      <div class="tab" data-v="plans"><span id="t-plans"></span><span class="n" id="n-plans"></span></div>
+    </div>
+    <div class="view" id="v-graph">
+      <svg id="svg">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+          <filter id="sh" x="-10%" y="-10%" width="120%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-opacity=".10"/></filter>
+        </defs>
+        <g id="vp"><g id="l-groups"></g><g id="l-edges"></g><g id="l-nodes"></g></g>
+      </svg>
+      <div class="gtools"><button class="btn" id="b-expand"></button><button class="btn" id="b-collapse"></button></div>
+      <div class="zoomctl"><button id="z-in">+</button><button id="z-out">−</button><button id="z-fit">⤢</button></div>
+      <details class="legend" id="legend"><summary id="t-legend"></summary><div class="lg" id="lg"></div></details>
+      <svg class="minimap" id="mm"></svg>
+      <div id="tip"></div>
+    </div>
+    <div class="view scroll" id="v-attempts" hidden></div>
+    <div class="view scroll" id="v-plans" hidden></div>
+  </section>
+  <aside id="detail"></aside>
+</main>
+</div>
+<button class="btn" id="b-set" aria-expanded="false" aria-controls="settings"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3.1 14H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3.1V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.1a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span id="t-set"></span></button>
+<div id="settings" role="dialog" aria-labelledby="t-set" hidden></div>
+<script type="application/json" id="pg-data">{"meta": {"title": "", "root_name": "Demo.oddSum_eq_sq", "lang": "en", "subtitle": "1 + 3 + ... + (2n-1) = n² for every natural number n", "generated": "2026-12-22T06:48:42", "pg_version": "0.2.0", "root": "N0", "scored": false, "p_root": null, "p_root_x": null, "root_done": true, "budget": {"budget": 8.0, "spent": 3.8, "remaining": 4.2}, "last_audit": "2026-12-22T06:48:41", "expand_default": []}, "groups": [{"id": "main", "label": "main", "order": 0, "note": "", "builtin": "main"}, {"id": "Route A · induction", "label": "Route A · induction", "order": 1, "note": ""}, {"id": "Route B · doubling", "label": "Route B · doubling", "order": 2, "note": ""}, {"id": "Route C · recurrence", "label": "Route C · recurrence", "order": 3, "note": ""}], "nodes": [{"id": "N0", "label": "1 + 3 + ... + (2n-1) = n² for every natural number n", "kind": "target", "status": "open", "level": "", "group": "main", "informal": "1 + 3 + ... + (2n-1) = n² for every natural number n", "decl": "Demo.oddSum_eq_sq", "module": "Demo.Root", "fields": [], "belief": {"p_true": 0.825, "p_one": 0.1444, "p_h": 0.2764, "fails": 0.0, "tests": 0, "s_true": 0.95, "s_prove": 0.05}, "importance": null, "derived": true, "root": true, "attempt_ids": [], "tags": []}, {"id": "N1", "label": "Base case: the empty sum is 0", "kind": "lemma", "status": "proved", "level": "", "group": "Route A · induction", "informal": "Base case: the empty sum is 0", "decl": "Demo.PG.N1", "module": "Demo.PG.N1", "fields": [], "belief": {"p_true": 0.825, "p_one": 0.5156, "p_h": 0.7009, "fails": 0.0, "tests": 0, "s_true": 0.95, "s_prove": 0.95}, "importance": null, "derived": true, "root": false, "attempt_ids": ["A0006"], "tags": ["Route A · induction"]}, {"id": "N2", "label": "Step: adding 2n+1 to n² gives (n+1)²", "kind": "lemma", "status": "proved", "level": "", "group": "Route A · induction", "informal": "Step: adding 2n+1 to n² gives (n+1)²", "decl": "Demo.PG.N2", "module": "Demo.PG.N2", "fields": [], "belief": {"p_true": 0.8829, "p_one": 0.3924, "p_h": 0.6233, "fails": 0.25, "tests": 1, "s_true": 0.95, "s_prove": 0.7}, "importance": null, "derived": true, "root": false, "attempt_ids": ["A0000", "A0001", "A0003", "A0005"], "tags": ["Route A · induction"]}, {"id": "N3", "label": "Twice the sum is 2n² (pair the terms Gauss-style)", "kind": "lemma", "status": "open", "level": "", "group": "Route B · doubling", "informal": "Twice the sum is 2n² (pair the terms Gauss-style)", "decl": "Demo.PG.N3", "module": "Demo.PG.N3", "fields": [], "belief": {"p_true": 0.7674, "p_one": 0.1535, "p_h": 0.3082, "fails": 1.0, "tests": 0, "s_true": 0.95, "s_prove": 0.3}, "importance": null, "derived": false, "root": false, "attempt_ids": ["A0004"], "tags": ["Route B · doubling"]}, {"id": "N5", "label": "Cancel the factor 2", "kind": "lemma", "status": "open", "level": "", "group": "Route B · doubling", "informal": "Cancel the factor 2", "decl": "Demo.PG.N5", "module": "Demo.PG.N5", "fields": [], "belief": {"p_true": 0.825, "p_one": 0.5156, "p_h": 0.7009, "fails": 0.0, "tests": 0, "s_true": 0.95, "s_prove": 0.95}, "importance": null, "derived": false, "root": false, "attempt_ids": [], "tags": ["Route B · doubling"]}, {"id": "N4", "label": "Each new odd number is 2n (off by one)", "kind": "lemma", "status": "refuted", "level": "", "group": "Route C · recurrence", "informal": "Each new odd number is 2n (off by one)", "decl": "Demo.PG.N4", "module": "Demo.PG.N4", "fields": [], "belief": {"p_true": 0.05, "p_one": 0.025, "p_h": 0.0375, "fails": 0.0, "tests": 0, "s_true": 0.7, "s_prove": 0.7}, "importance": null, "derived": false, "root": false, "attempt_ids": ["A0002"], "tags": ["Route C · recurrence"]}], "edges": [{"id": "E0", "head": "N0", "tails": ["N1", "N2"], "strategy": "induction", "informal": "Nat.rec on n with base N1 and step N2", "glue": "verified", "decl": "Demo.PG.E0", "attempt_ids": ["A0007"]}, {"id": "E1", "head": "N0", "tails": ["N3", "N5"], "strategy": "double and cancel", "informal": "apply N5 to N3 n", "glue": "sketch", "decl": "Demo.PG.E1", "attempt_ids": []}, {"id": "E2", "head": "N2", "tails": ["N4"], "strategy": "rewrite", "informal": "rewrite the step with the recurrence", "glue": "sketch", "decl": "Demo.PG.E2", "attempt_ids": []}], "attempts": [{"id": "A0000", "date": "2026-12-22T06:48:38", "target": "N2", "action": "SEARCH", "outcome": "not_found", "cat": "fail", "label": "", "title": "", "approach": "searched the core library for a sum-of-odds lemma", "differs": "", "stuck": "", "lesson": "", "cost": 0.1, "fields": []}, {"id": "A0001", "date": "2026-12-22T06:48:38", "target": "N2", "action": "TEST", "outcome": "test_pass", "cat": "success", "label": "", "title": "", "approach": "#eval for n ≤ 50", "differs": "", "stuck": "", "lesson": "", "cost": 0.1, "fields": []}, {"id": "A0002", "date": "2026-12-22T06:48:38", "target": "N4", "action": "TEST", "outcome": "test_fail", "cat": "refuted", "label": "", "title": "", "approach": "#eval for n ≤ 5", "differs": "", "stuck": "n = 0: oddSum 1 = 1, but oddSum 0 + 2 * 0 = 0", "lesson": "the n-th odd number is 2n+1, not 2n", "cost": 0.1, "fields": []}, {"id": "A0003", "date": "2026-12-22T06:48:39", "target": "N2", "action": "ATTEMPT", "outcome": "lean_error", "cat": "fail", "label": "", "title": "", "approach": "intro n h; omega", "differs": "first attempt", "stuck": "omega could not prove the goal: (n + 1) * (n + 1) is nonlinear", "lesson": "unfold oddSum and expand (n+1)*(n+1) with Nat.add_mul / Nat.mul_add before omega", "cost": 1.0, "fields": []}, {"id": "A0004", "date": "2026-12-22T06:48:39", "target": "N3", "action": "ATTEMPT", "outcome": "budget_out", "cat": "shelved", "label": "", "title": "", "approach": "pair term k with term n-1-k", "differs": "first attempt", "stuck": "the pairing needs a reversed-sum lemma that is itself an induction", "lesson": "no cheaper than route A; park it", "cost": 1.0, "fields": []}, {"id": "A0005", "date": "2026-12-22T06:48:39", "target": "N2", "action": "ATTEMPT", "outcome": "proved", "cat": "success", "label": "", "title": "", "approach": "unfold, expand the product, then omega", "differs": "expands (n+1)*(n+1) before calling omega, as the last lesson said", "stuck": "", "lesson": "", "cost": 1.0, "fields": []}, {"id": "A0006", "date": "2026-12-22T06:48:39", "target": "N1", "action": "ATTEMPT", "outcome": "proved", "cat": "success", "label": "", "title": "", "approach": "rfl", "differs": "", "stuck": "", "lesson": "", "cost": 0.2, "fields": []}, {"id": "A0007", "date": "2026-12-22T06:48:39", "target": "E0", "action": "GLUE", "outcome": "proved", "cat": "success", "label": "", "title": "", "approach": "induction on n", "differs": "", "stuck": "", "lesson": "", "cost": 0.3, "fields": []}], "plans": [], "rec": null}</script>
+<script>
+(() => {
+"use strict";
+const D = JSON.parse(document.getElementById("pg-data").textContent);
+const $ = (s, r = document) => r.querySelector(s);
+const SVGNS = "http://www.w3.org/2000/svg";
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const css = v => `var(${v})`;  // colours stay live, so switching the theme needs no redraw
+const SANS = getComputedStyle(document.documentElement).getPropertyValue("--sans").trim() || "sans-serif";
+
+// ---------------------------------------------------------------- preferences
+// Order: address (#lang=zh&theme=dark), then this browser's storage, then the default. Browsers that block storage
+// for local files keep the choice in the address instead. The language is stored per board, the rest for all boards.
+const PREF_VALUES = {lang: ["en", "zh"], theme: ["system", "light", "dark"], motion: ["on", "off"], map: ["on", "off"]};
+const prefs = {lang: D.meta.lang === "zh" ? "zh" : "en", theme: "system", motion: matchMedia("(prefers-reduced-motion:reduce)").matches ? "off" : "on", map: "on"};
+let store = null; try { store = window.localStorage; store.getItem("pg-board.theme"); } catch (_) { store = null; }
+const prefKey = k => "pg-board." + k + (k === "lang" ? "." + D.meta.root_name : "");
+for (const k in PREF_VALUES) {
+  const v = [new URLSearchParams(location.hash.slice(1)).get(k), store?.getItem(prefKey(k))].find(x => PREF_VALUES[k].includes(x));
+  if (v) prefs[k] = v;
+}
+function savePref(k, v) {
+  prefs[k] = v;
+  const h = new URLSearchParams(location.hash.slice(1)); h.delete(k);
+  try { store.setItem(prefKey(k), v); } catch (_) { h.set(k, v); }
+  try { history.replaceState(null, "", "#" + h); } catch (_) { location.hash = h; }
+}
+function applyPrefs() {
+  const c = document.documentElement;
+  if (prefs.theme === "system") delete c.dataset.theme; else c.dataset.theme = prefs.theme;
+  c.classList.toggle("no-motion", prefs.motion === "off"); c.classList.toggle("no-map", prefs.map === "off");
+}
+applyPrefs();
+// the interface text is bilingual; the content of the graph is never translated
+const LANG = prefs.lang;
+const T = (en, zh) => LANG === "zh" ? zh : en;
+const pl = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const nStmt = n => T(pl(n, "statement"), `${n} 个命题`), nAtt = n => T(pl(n, "attempt"), `尝试 ${n}`);
+document.documentElement.lang = T("en", "zh-CN");
+
+const STATUS = {
+  proved:[T("Proved (Lean)", "已证（Lean）"),"--s-proved"], library:[T("In library", "库中已有"),"--s-library"], informal:[T("On paper / informal", "纸面 / 未形式化"),"--s-informal"],
+  open:[T("Open", "未证"),"--s-open"], external:[T("External input", "外部输入"),"--s-external"], refuted:[T("Refuted", "已推翻"),"--s-refuted"], archived:[T("Archived", "已归档"),"--s-archived"]};
+const STATUS_ORDER = ["proved","library","informal","open","external","refuted","archived"];
+const CAT = {
+  success:[T("Success", "成功"),"--c-success","✓"], partial:[T("Partial", "部分进展"),"--c-partial","◐"], fail:[T("Failed", "失败"),"--c-fail","✗"],
+  refuted:[T("Counterexample / refuted", "反例 / 推翻"),"--c-refuted","⊘"], ceiling:[T("Method ceiling", "方法天花板"),"--c-ceiling","▲"], covered:[T("Covered by literature", "被文献覆盖"),"--c-covered","≡"],
+  shelved:[T("Shelved", "搁置"),"--c-shelved","⏸"], retracted:[T("Retracted", "撤回"),"--c-retracted","↶"], process:[T("Process lesson", "流程教训"),"--c-process","§"], info:[T("Expansion", "扩展"),"--c-info","+"]};
+const ACT = {ATTEMPT:T("Attempt", "尝试证明"), SEARCH:T("Search", "检索"), TEST:T("Test", "测试"), FORMALIZE:T("Formalize", "形式化"),
+  GLUE:T("Glue", "胶水定理"), EXPAND:T("Expand", "另找路线"), REFUTE:T("Refute", "证否")};
+const OUTCOME = {proved:T("proved (audit pending)", "证出（待审计）"), found:T("found in library", "库中找到"), formalized:T("formalized", "已形式化"),
+  test_pass:T("small cases pass", "小情形通过"), expanded:T("new decomposition", "提出新分解"), partial:T("partly proved", "部分证出"), stuck:T("stuck", "卡住"),
+  lean_error:T("formalization obstacle", "形式化障碍"), glue_failed:T("glue failed", "胶水证不出"), not_found:T("not found", "没找到"),
+  budget_out:T("budget used up", "预算用完"), refuted:T("refuted", "证否"), test_fail:T("counterexample found", "找到反例"), suspect_false:T("suspected false", "疑似为假")};
+const attLabel = a => a.label || OUTCOME[a.outcome] || CAT[a.cat]?.[0] || a.outcome;
+const act = a => ACT[a] || a || "";
+const CAT_ORDER = ["fail","refuted","ceiling","covered","shelved","retracted","partial","success","info","process"];
+const GLUE = {verified:T("Glue verified by Lean", "胶水已由 Lean 验证"), sketch:T("Sketch (unverified)", "草图（未验证）"), broken:T("Broken", "已断开")};
+const sc = s => css((STATUS[s] || STATUS.open)[1]);
+const cc = c => css((CAT[c] || CAT.fail)[1]);
+
+// ---------------------------------------------------------------- indexes
+const N = new Map(D.nodes.map(n => [n.id, n]));
+const E = new Map(D.edges.map(e => [e.id, e]));
+const A = new Map(D.attempts.map(a => [a.id, a]));
+const G = D.groups.slice().sort((a, b) => a.order - b.order);
+for (const g of G) if (g.builtin) g.label = g.builtin === "imported" ? T("Imported theorems", "已导入的定理") : T("Main graph", "主图");
+const GM = new Map(G.map(g => [g.id, g]));
+const byGroup = new Map(G.map(g => [g.id, []]));
+for (const n of D.nodes) { if (!byGroup.has(n.group)) { const g = {id:n.group,label:n.group,order:999}; G.push(g); GM.set(g.id,g); byGroup.set(g.id, []); } byGroup.get(n.group).push(n); }
+const inEdges = new Map(), outEdges = new Map();
+for (const n of D.nodes) { inEdges.set(n.id, []); outEdges.set(n.id, []); }
+for (const e of D.edges) { inEdges.get(e.head)?.push(e); for (const t of e.tails) outEdges.get(t)?.push(e); }
+const attOf = id => (N.get(id)?.attempt_ids || E.get(id)?.attempt_ids || []).map(a => A.get(a)).filter(Boolean);
+const plansOf = id => D.plans.filter(p => p.targets.includes(id));
+const picks = new Set((D.rec?.picks || []).map(p => p.target));
+function catCounts(list) { const c = {}; for (const a of list) c[a.cat] = (c[a.cat] || 0) + 1; return c; }
+
+// ---------------------------------------------------------------- state
+const st = {
+  collapsed: new Set(), outlineOpen: new Set(), rowOpen: new Set(), sel: null, selKind: null,
+  statusOff: new Set(), q: "", matches: null, view: "graph", catOff: new Set(), attGroupBy: "group"
+};
+const expandDefault = new Set(D.meta.expand_default || []);
+const big = D.nodes.length > 45;
+for (const g of G) {
+  const k = byGroup.get(g.id).length;
+  if (big && !expandDefault.has(g.id) && !(byGroup.get(g.id).some(n => n.root) && k <= 12)) st.collapsed.add(g.id);
+  if (!big || expandDefault.has(g.id)) st.outlineOpen.add(g.id);
+}
+
+// what was open before a language change; used once
+let kept = null; try { kept = JSON.parse(sessionStorage.getItem("pg-board.kept")); sessionStorage.removeItem("pg-board.kept"); } catch (_) {}
+if (kept && kept.board !== location.pathname) kept = null;
+if (kept) { st.collapsed = new Set(kept.collapsed); st.outlineOpen = new Set(kept.outlineOpen); }
+
+// ---------------------------------------------------------------- header
+const TITLE = D.meta.title || `${T("AI Proof Navigator", "AI 证明导航")} · ${D.meta.root_name}`;
+$("#h-title").textContent = TITLE; document.title = TITLE;
+$("#q").placeholder = T("Search statements (/)", "搜索编号、名称、陈述（/）");
+$("#t-graph").textContent = T("Route graph", "路线图"); $("#t-att").textContent = T("Attempts", "尝试记录"); $("#t-plans").textContent = T("Candidate routes", "候选路线");
+$("#b-expand").textContent = T("Expand all", "展开全部"); $("#b-collapse").textContent = T("Collapse all", "折叠全部"); $("#t-legend").textContent = T("Legend ▾", "图例 ▾");
+$("#z-in").title = T("Zoom in", "放大"); $("#z-out").title = T("Zoom out", "缩小"); $("#z-fit").title = T("Fit to window (F)", "适配窗口（F）");
+$("#t-set").textContent = T("Settings", "设置");
+$("#h-sub").textContent = [D.meta.subtitle, `${T("generated", "生成于")} ${D.meta.generated}`, `pg ${D.meta.pg_version}`].filter(Boolean).join(" · ");
+function renderHeader() {
+  const cnt = {}; for (const n of D.nodes) cnt[n.status] = (cnt[n.status] || 0) + 1;
+  $("#h-status").innerHTML = STATUS_ORDER.filter(s => cnt[s]).map(s =>
+    `<span class="chip ${st.statusOff.has(s) ? "off" : ""}" data-s="${s}" title="${T("Click to show or hide", "点击切换显示")}"><span class="dot" style="background:${sc(s)}"></span>${STATUS[s][0]} <b>${cnt[s]}</b></span>`).join("");
+  const m = D.meta, h = [];
+  if (m.scored && m.p_root != null) h.push(`<span class="chip static" title="${T("Probability of proving the root on the current graph (Monte Carlo)", "在当前图上证出根的概率（蒙特卡罗）")}">${T("P(root)", "P(根)")} <b>${m.p_root.toFixed(2)}</b></span>`,
+    `<span class="chip static" title="${T("Counting future EXPAND actions", "计入将来的 EXPAND")}">${T("with expansion", "含扩展")} <b>${(m.p_root_x ?? 0).toFixed(2)}</b></span>`);
+  if (m.root_done) h.push(`<span class="chip static" style="border-color:${sc("proved")}">${T("Root derivable", "根已可推出")}</span>`);
+  if (m.budget && m.budget.budget != null) h.push(`<span class="chip static">${T("Budget", "预算")} <b>${m.budget.spent}</b> / ${m.budget.budget}</span>`);
+  if ((D.rec?.alerts || []).length) h.push(`<span class="chip" id="alerts-chip" style="border-color:${cc("fail")}">⚠ ${T("Alerts", "警报")} <b>${D.rec.alerts.length}</b></span>`);
+  if ((D.rec?.picks || []).length) { const p = D.rec.picks[0]; h.push(`<span class="chip" data-go="${esc(p.target)}" style="border-color:var(--accent)">${T("Next", "下一步")} <b>${esc(act(p.action))}</b> ${esc(p.target)}</span>`); }
+  $("#h-score").innerHTML = h.join("");
+}
+$("#h-status").addEventListener("click", e => {
+  const c = e.target.closest(".chip"); if (!c) return;
+  const s = c.dataset.s; st.statusOff.has(s) ? st.statusOff.delete(s) : st.statusOff.add(s);
+  renderHeader(); applyMarks(); renderOutline();
+});
+$("#h-score").addEventListener("click", e => {
+  const c = e.target.closest(".chip"); if (!c) return;
+  if (c.dataset.go) return select(c.dataset.go, "node", true);
+  if (c.id === "alerts-chip") showAlerts();
+});
+
+// ---------------------------------------------------------------- outline
+const CHEV = `<svg class="chev" viewBox="0 0 12 12"><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+function visibleByFilter(n) {
+  if (st.statusOff.has(n.status)) return false;
+  if (st.matches && !st.matches.has(n.id)) return false;
+  return true;
+}
+function badgeHtml(list) {
+  const c = catCounts(list);
+  return CAT_ORDER.filter(k => c[k]).map(k => `<span class="bdg" style="background:${cc(k)}" title="${CAT[k][0]}">${CAT[k][2]}${c[k]}</span>`).join("");
+}
+function statusBar(nodes) {
+  const c = {}; for (const n of nodes) c[n.status] = (c[n.status] || 0) + 1;
+  return STATUS_ORDER.filter(s => c[s]).map(s => `<i style="width:${100 * c[s] / nodes.length}%;background:${sc(s)}" title="${STATUS[s][0]} ${c[s]}"></i>`).join("");
+}
+function renderOutline() {
+  const el = $("#outline");
+  const parts = [`<div class="o-head"><span title="${T(pl(D.edges.length, "proof step"), `${D.edges.length} 条推导`)}">${nStmt(D.nodes.length)} · ${T(pl(D.attempts.length, "attempt"), `${D.attempts.length} 次尝试`)}</span><span class="spacer"></span><a id="o-all">${T("Expand", "全展开")}</a><a id="o-none">${T("Collapse", "全收起")}</a></div>`];
+  for (const g of G) {
+    const nodes = byGroup.get(g.id); if (!nodes.length) continue;
+    const vis = nodes.filter(visibleByFilter);
+    if (st.matches && !vis.length) continue;
+    const atts = nodes.flatMap(n => attOf(n.id));
+    const open = st.outlineOpen.has(g.id) || (st.matches && vis.length);
+    parts.push(`<div class="grp ${open ? "open" : ""}" data-g="${esc(g.id)}">
+      <button class="grp-h">${CHEV}<span class="lab" title="${esc(g.note || g.label)}">${esc(g.label)}</span><span class="cnt">${vis.length}${vis.length !== nodes.length ? "/" + nodes.length : ""}${atts.length ? " · " + nAtt(atts.length) : ""}</span><span class="bar">${statusBar(nodes)}</span></button>
+      <div class="coll"><div>${open ? nodes.map(rowHtml).join("") : ""}</div></div></div>`);
+  }
+  el.innerHTML = parts.join("");
+}
+function rowHtml(n) {
+  const atts = attOf(n.id), hasMore = atts.length > 0;
+  const open = st.rowOpen.has(n.id);
+  return `<div class="row ${st.sel === n.id ? "sel" : ""} ${open ? "open" : ""} ${visibleByFilter(n) ? "" : "hide"}" data-id="${esc(n.id)}">
+    <span class="tw ${hasMore ? "" : "nomore"}" data-tw="1">${CHEV}</span><span class="sd" style="background:${sc(n.status)}"></span>
+    <span class="rid">${esc(n.id)}</span><span class="rl" title="${esc(n.label)}">${esc(n.label)}</span>
+    <span class="badges">${n.level ? `<span class="lvl">${esc(n.level)}</span>` : ""}${badgeHtml(atts)}</span></div>
+    ${open ? `<div class="att-mini fade-in">${atts.map(a => `<div class="am" data-att="${esc(a.id)}"><i style="background:${cc(a.cat)}"></i><span>${esc(a.title || a.approach || a.label)}</span></div>`).join("")}</div>` : ""}`;
+}
+$("#outline").addEventListener("click", e => {
+  if (e.target.id === "o-all") { G.forEach(g => st.outlineOpen.add(g.id)); return renderOutline(); }
+  if (e.target.id === "o-none") { st.outlineOpen.clear(); st.rowOpen.clear(); return renderOutline(); }
+  const am = e.target.closest(".am"); if (am) { const a = A.get(am.dataset.att); select(a.target, N.has(a.target) ? "node" : "edge", true, a.id); return; }
+  const row = e.target.closest(".row");
+  if (row) {
+    const id = row.dataset.id;
+    if (e.target.closest("[data-tw]")) { st.rowOpen.has(id) ? st.rowOpen.delete(id) : st.rowOpen.add(id); renderOutlineGroup(N.get(id).group); return; }
+    return select(id, "node", true);
+  }
+  const gh = e.target.closest(".grp-h");
+  if (gh) {
+    const box = gh.parentElement, gid = box.dataset.g;
+    if (st.outlineOpen.has(gid)) { st.outlineOpen.delete(gid); box.classList.remove("open"); }
+    else { st.outlineOpen.add(gid); box.querySelector(".coll>div").innerHTML = byGroup.get(gid).map(rowHtml).join(""); requestAnimationFrame(() => box.classList.add("open")); }
+  }
+});
+function renderOutlineGroup(gid) {
+  const box = $(`.grp[data-g="${CSS.escape(gid)}"]`, $("#outline"));
+  if (box) box.querySelector(".coll>div").innerHTML = byGroup.get(gid).map(rowHtml).join("");
+}
+
+// ---------------------------------------------------------------- graph layout
+const NW = 210, NH = 60, GX = 22, GY = 52, PAD = 18, HEAD = 40, PW = 250, PH = 84;
+const mctx = document.createElement("canvas").getContext("2d");
+function textW(text, px, weight = "") { mctx.font = `${weight} ${px}px ${SANS}`; return mctx.measureText(text).width; }
+function fit(text, px, maxW, weight = "") {
+  mctx.font = `${weight} ${px}px ${SANS}`;
+  text = String(text || "");
+  if (mctx.measureText(text).width <= maxW) return text;
+  let lo = 0, hi = text.length;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (mctx.measureText(text.slice(0, m) + "…").width <= maxW) lo = m; else hi = m - 1; }
+  return text.slice(0, lo) + "…";
+}
+function layoutGroup(gid) {
+  const nodes = byGroup.get(gid), ids = new Set(nodes.map(n => n.id));
+  const MAXC = Math.max(4, Math.min(8, Math.ceil(Math.sqrt(nodes.length * 1.4))));
+  const intra = D.edges.filter(e => ids.has(e.head) && e.tails.some(t => ids.has(t)));
+  const conn = new Set(); intra.forEach(e => { conn.add(e.head); e.tails.forEach(t => ids.has(t) && conn.add(t)); });
+  const layer = new Map(), visiting = new Set();
+  const L = v => {
+    if (layer.has(v)) return layer.get(v);
+    if (visiting.has(v)) return 0; visiting.add(v);
+    let l = 0;
+    for (const e of inEdges.get(v)) if (intra.includes(e)) for (const t of e.tails) if (ids.has(t)) l = Math.max(l, L(t) + 1);
+    visiting.delete(v); layer.set(v, l); return l;
+  };
+  const connected = nodes.filter(n => conn.has(n.id)), iso = nodes.filter(n => !conn.has(n.id));
+  connected.forEach(n => L(n.id));
+  const maxL = Math.max(0, ...connected.map(n => layer.get(n.id)));
+  const layers = []; for (let i = 0; i <= maxL; i++) layers.push([]);
+  connected.forEach(n => layers[layer.get(n.id)].push(n.id));
+  // barycenter sweeps (neighbors in adjacent layers)
+  const nb = new Map(nodes.map(n => [n.id, []]));
+  intra.forEach(e => e.tails.forEach(t => { if (ids.has(t)) { nb.get(t).push(e.head); nb.get(e.head).push(t); } }));
+  const pos = new Map(); layers.forEach(l => l.forEach((v, i) => pos.set(v, i)));
+  for (let it = 0; it < 4; it++) {
+    const order = it % 2 ? layers.slice().reverse() : layers;
+    for (const l of order) {
+      const bc = v => { const ns = nb.get(v).filter(u => pos.has(u)); return ns.length ? ns.reduce((s, u) => s + pos.get(u), 0) / ns.length : pos.get(v); };
+      l.sort((a, b) => bc(a) - bc(b)); l.forEach((v, i) => pos.set(v, i));
+    }
+  }
+  // rows: highest layer on top (conclusions above premises); wrap long layers
+  const rows = [];
+  for (let i = maxL; i >= 0; i--) for (let k = 0; k < layers[i].length; k += MAXC) rows.push({ids: layers[i].slice(k, k + MAXC), iso: false});
+  for (let k = 0; k < iso.length; k += MAXC) rows.push({ids: iso.slice(k, k + MAXC).map(n => n.id), iso: true});
+  const cols = Math.max(1, ...rows.map(r => r.ids.length));
+  const w = Math.max(PW, cols * NW + (cols - 1) * GX + 2 * PAD);
+  const out = {}; let y = HEAD;
+  rows.forEach((r, ri) => {
+    if (r.iso && ri > 0 && !rows[ri - 1].iso) y += 10;
+    const rw = r.ids.length * NW + (r.ids.length - 1) * GX, x0 = (w - rw) / 2;
+    r.ids.forEach((v, i) => out[v] = {x: x0 + i * (NW + GX), y, w: NW, h: NH});
+    y += NH + (r.iso ? 16 : GY);
+  });
+  const h = y - (rows.length && rows[rows.length - 1].iso ? 16 : GY) + PAD;
+  return {w, h: Math.max(h, HEAD + PAD), nodes: out};
+}
+let LAYOUT = null;
+function layout() {
+  const blocks = G.filter(g => byGroup.get(g.id).length).map(g => {
+    if (st.collapsed.has(g.id)) return {id: g.id, w: PW, h: PH, nodes: {}, collapsed: true};
+    return {id: g.id, ...layoutGroup(g.id), collapsed: false};
+  });
+  const GAPB = 36, area = blocks.reduce((s, b) => s + (b.w + GAPB) * (b.h + GAPB), 0);
+  const aspect = Math.max(0.8, (svg.clientWidth || 1200) / (svg.clientHeight || 800));
+  const maxW = Math.max(...blocks.map(b => b.w), Math.sqrt(area * aspect) * 1.05);
+  let x = 0, y = 0, rowH = 0; const GAP = 36;
+  const groups = {}, nodes = {};
+  for (const b of blocks) {
+    if (x > 0 && x + b.w > maxW) { x = 0; y += rowH + GAP; rowH = 0; }
+    groups[b.id] = {x, y, w: b.w, h: b.h, collapsed: b.collapsed};
+    for (const [v, r] of Object.entries(b.nodes)) nodes[v] = {x: x + r.x, y: y + r.y, w: r.w, h: r.h, o: 1};
+    x += b.w + GAP; rowH = Math.max(rowH, b.h);
+  }
+  for (const n of D.nodes) if (!nodes[n.id]) { const g = groups[n.group]; nodes[n.id] = {x: g.x + g.w / 2 - NW / 2, y: g.y + g.h / 2 - NH / 2, w: NW, h: NH, o: 0}; }
+  return {groups, nodes};
+}
+
+// ---------------------------------------------------------------- graph rendering
+const svg = $("#svg"), vp = $("#vp"), Lg = $("#l-groups"), Le = $("#l-edges"), Ln = $("#l-nodes");
+const el = (tag, attrs = {}, parent) => { const x = document.createElementNS(SVGNS, tag); for (const k in attrs) x.setAttribute(k, attrs[k]); parent && parent.appendChild(x); return x; };
+const nodeEl = new Map(), groupEl = new Map(), edgeEl = new Map();
+function buildGraph() {
+  for (const g of G) {
+    const nodes = byGroup.get(g.id); if (!nodes.length) continue;
+    const ge = el("g", {class: "gblock"}, Lg);
+    const bg = el("rect", {class: "bg", rx: 14}, ge);
+    const gh = el("g", {class: "gh"}, ge);
+    const hbg = el("rect", {class: "hbg", rx: 10, height: 30, fill: "transparent"}, gh);
+    const chev = el("path", {d: "M0 -4l4 4-4 4", transform: `translate(18,20) rotate(${st.collapsed.has(g.id) ? 0 : 90})`, fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", style: "color:var(--muted);transition:transform .25s"}, gh);
+    const gl = el("text", {class: "gl"}, gh);
+    const gc = el("text", {class: "gc"}, gh);
+    const bar = el("g", {}, ge);
+    const atts = nodes.flatMap(n => attOf(n.id));
+    gc.textContent = nStmt(nodes.length);
+    gh.addEventListener("click", ev => { ev.stopPropagation(); toggleGroup(g.id); });
+    gh.addEventListener("mousemove", ev => tip(ev, `<b>${esc(g.label)}</b>${g.note ? "<br>" + esc(g.note) : ""}<br>${st.collapsed.has(g.id) ? T("Click to expand", "点击展开") : T("Click to collapse", "点击折叠")}`));
+    gh.addEventListener("mouseleave", hideTip);
+    groupEl.set(g.id, {ge, bg, hbg, chev, gl, gc, bar, nodes, label: g.label, atts});
+  }
+  for (const e of D.edges) {
+    const ge = el("g", {class: `edge ${e.glue}`}, Le);
+    const links = e.tails.map(() => el("path", {class: "lk"}, ge));
+    const stem = el("path", {class: "lk"}, ge);
+    const ah = el("path", {class: "ah"}, ge);
+    const j = el("circle", {class: "j", r: 4.5}, ge);
+    j.addEventListener("click", ev => { ev.stopPropagation(); select(e.id, "edge", false); });
+    j.addEventListener("mousemove", ev => tip(ev, `<b>${esc(e.id)}</b> ${esc(e.strategy || "")}<br>${e.tails.map(esc).join(" ∧ ") || "⊤"} ⟹ ${esc(e.head)}<br>${esc(GLUE[e.glue] || e.glue)}${e.informal ? "<br>" + esc(e.informal.slice(0, 160)) : ""}`));
+    j.addEventListener("mouseleave", hideTip);
+    edgeEl.set(e.id, {ge, links, stem, ah, j, e});
+  }
+  for (const n of D.nodes) {
+    const ge = el("g", {class: "node"}, Ln);
+    el("rect", {class: "halo", x: -2, y: -2, width: NW + 4, height: NH + 4, rx: 12}, ge);
+    el("rect", {class: "card", width: NW, height: NH, rx: 10, filter: "url(#sh)"}, ge);
+    // derivable from audited items (e.g. the root once Final is assembled): green bar and a "derivable" tag
+    const dv = n.derived && n.status !== "proved";
+    el("rect", {x: 0, y: 0, width: 5, height: NH, rx: 2.5, fill: dv ? sc("proved") : sc(n.status)}, ge);
+    if (n.root) el("rect", {class: "root-ring", x: -5, y: -5, width: NW + 10, height: NH + 10, rx: 14}, ge);
+    const t1 = el("text", {class: "nid", x: 14, y: 17}, ge); t1.textContent = fit(n.id, 10.5, NW - 70);
+    let rx = NW - 10;
+    if (dv) { const t = el("text", {class: "nid", x: rx, y: 17, "text-anchor": "end", style: `font-weight:600;fill:${sc("proved")}`}, ge); t.textContent = T("✓ derivable", "✓ 可推出"); rx -= T(78, 58); }
+    if (n.level) {
+      const lw = Math.max(18, fit(n.level, 10.5, 60).length * 6.6 + 8);
+      el("rect", {x: rx - lw, y: 6, width: lw, height: 15, rx: 4, fill: "none", stroke: css("--line2")}, ge);
+      const lt = el("text", {x: rx - lw / 2, y: 17, "text-anchor": "middle", class: "nid", style: "font-weight:600;fill:var(--ink2)"}, ge); lt.textContent = n.level;
+    }
+    const t2 = el("text", {class: "nl", x: 14, y: 36}, ge); t2.textContent = fit(n.label, 12.5, NW - 24, 600);
+    const atts = attOf(n.id), c = catCounts(atts);
+    let bx = 14;
+    for (const k of CAT_ORDER) if (c[k]) { const t = el("text", {class: "nb", x: bx, y: 52, fill: cc(k)}, ge); t.textContent = `${CAT[k][2]}${c[k]}`; bx += 12 + 7 * String(c[k]).length + 6; }
+    const routes = inEdges.get(n.id).length;
+    if (routes) { const t = el("text", {class: "nb", x: NW - 10, y: 52, "text-anchor": "end", fill: css("--muted")}, ge); t.textContent = T(pl(routes, "route"), `${routes} 条路线`); }
+    if (n.belief && D.meta.scored) { el("rect", {x: 14, y: NH - 4, width: (NW - 28) * Math.max(0.02, n.belief.p_h), height: 2.5, rx: 1.2, fill: css("--accent"), opacity: .7}, ge); }
+    ge.addEventListener("click", ev => { ev.stopPropagation(); select(n.id, "node", false); });
+    ge.addEventListener("mousemove", ev => tip(ev, `<b>${esc(n.id)}</b> · ${STATUS[n.status]?.[0] || n.status}${dv ? T(" (derivable)", "（可推出）") : ""}${n.level ? " · " + esc(n.level) : ""}<br>${esc(n.label)}${n.informal && n.informal !== n.label ? "<br><span style='opacity:.8'>" + esc(n.informal.slice(0, 220)) + "</span>" : ""}${atts.length ? `<br>${T(pl(atts.length, "attempt"), `尝试 ${atts.length} 次`)}` : ""}`));
+    ge.addEventListener("mouseleave", hideTip);
+    nodeEl.set(n.id, {ge, n});
+  }
+}
+// current (animated) state
+const cur = {nodes: {}, groups: {}};
+function anchorOf(id, side, S) {
+  const n = N.get(id), r = S.nodes[id], g = S.groups[n.group];
+  if (st.collapsed.has(n.group) || !r || r.o < 0.5) return side === "top" ? {x: g.x + g.w / 2, y: g.y} : {x: g.x + g.w / 2, y: g.y + g.h};
+  return side === "top" ? {x: r.x + r.w / 2, y: r.y} : {x: r.x + r.w / 2, y: r.y + r.h};
+}
+function drawFrame(S) {
+  for (const [gid, o] of groupEl) {
+    const g = S.groups[gid]; if (!g) continue;
+    const col = st.collapsed.has(gid);
+    o.ge.setAttribute("transform", `translate(${g.x},${g.y})`);
+    o.bg.setAttribute("width", Math.max(0, g.w)); o.bg.setAttribute("height", Math.max(0, g.h));
+    o.hbg.setAttribute("x", 6); o.hbg.setAttribute("y", 5); o.hbg.setAttribute("width", Math.max(0, g.w - 12));  // groups tween in from width 0
+    o.chev.setAttribute("transform", `translate(18,20) rotate(${col ? 0 : 90})`);
+    // collapsed: the coloured badges already break the attempts down, so the subtitle keeps only the count, shortened when the badges need the room
+    let sub = nStmt(o.nodes.length) + (o.atts.length && !col ? ` · ${nAtt(o.atts.length)}` : "");
+    if (col) { const c = catCounts(o.atts), bw = CAT_ORDER.filter(k => c[k]).reduce((t, k) => t + 10 + 7 * (1 + String(c[k]).length), 0); if (textW(sub, 11) > g.w - 56 - bw) sub = String(o.nodes.length); }
+    else if (textW(o.label, 13, 650) > g.w - 60 - textW(sub, 11)) sub = String(o.nodes.length);  // the title matters more than the counts
+    o.gc.textContent = sub;
+    o.gl.setAttribute("x", 32); o.gl.setAttribute("y", 25); o.gl.textContent = fit(o.label, 13, col ? g.w - 50 : g.w - 60 - textW(sub, 11), 650);
+    o.gc.setAttribute("x", col ? 32 : g.w - 16); o.gc.setAttribute("y", col ? 47 : 25); o.gc.setAttribute("text-anchor", col ? "start" : "end");
+    // status bar (collapsed only)
+    if (o.barFor !== `${col}:${g.w}`) {
+      o.bar.innerHTML = ""; o.barFor = `${col}:${g.w}`;
+      if (col) {
+        const cnt = {}; o.nodes.forEach(n => cnt[n.status] = (cnt[n.status] || 0) + 1);
+        let x = 32; const W = g.w - 48;
+        STATUS_ORDER.filter(s => cnt[s]).forEach(s => { const w = W * cnt[s] / o.nodes.length; el("rect", {x, y: 60, width: Math.max(1, w - 1), height: 7, rx: 2, fill: sc(s)}, o.bar); x += w; });
+        const c = catCounts(o.atts); let bx = 32 + (g.w - 48);
+        const txt = CAT_ORDER.filter(k => c[k]).map(k => [k, `${CAT[k][2]}${c[k]}`]);
+        for (const [k, t] of txt.reverse()) { const tt = el("text", {x: bx, y: 47, "text-anchor": "end", class: "nb", fill: cc(k), style: "font-size:11px;font-weight:700"}, o.bar); tt.textContent = t; bx -= 10 + 7 * t.length; }
+      }
+    }
+  }
+  for (const [id, o] of nodeEl) {
+    const r = S.nodes[id]; if (!r) continue;
+    const s = 0.55 + 0.45 * r.o;
+    o.ge.setAttribute("transform", `translate(${r.x + r.w * (1 - s) / 2},${r.y + r.h * (1 - s) / 2}) scale(${s})`);
+    o.ge.style.opacity = r.o * (o.ge.classList.contains("dim") ? 0.16 : 1); o.ge.style.pointerEvents = r.o > 0.5 ? "" : "none";
+  }
+  for (const [id, o] of edgeEl) {
+    const e = o.e, hn = N.get(e.head); if (!hn) continue;
+    const allSame = e.tails.every(t => N.get(t)?.group === hn.group);
+    const hidden = st.collapsed.has(hn.group) && allSame;
+    const cross = !allSame;
+    o.ge.classList.toggle("cross", cross);
+    o.ge.style.display = hidden ? "none" : "";
+    if (hidden) continue;
+    const H = anchorOf(e.head, "bottom", S);
+    const sib = inEdges.get(e.head), k = sib.indexOf(e), m = sib.length;
+    const headCollapsed = st.collapsed.has(hn.group);
+    const J = {x: H.x + (k - (m - 1) / 2) * 24, y: H.y + (headCollapsed ? 18 : 20)};
+    o.j.setAttribute("cx", J.x); o.j.setAttribute("cy", J.y);
+    o.stem.setAttribute("d", `M${J.x},${J.y - 4.5}L${H.x + (J.x - H.x) * 0.35},${H.y + 7}`);
+    const ang = Math.atan2(H.y + 1 - (J.y - 4.5), (H.x + (J.x - H.x) * 0.35) - J.x);
+    const tx = H.x + (J.x - H.x) * 0.35, ty = H.y + 1;
+    o.ah.setAttribute("d", `M${tx},${ty}l${-7 * Math.cos(ang - 0.45)},${-7 * Math.sin(ang - 0.45)}l${7 * Math.cos(ang - 0.45) - 7 * Math.cos(ang + 0.45)},${7 * Math.sin(ang - 0.45) - 7 * Math.sin(ang + 0.45)}z`);
+    e.tails.forEach((t, i) => {
+      if (!N.has(t)) return;
+      const T = anchorOf(t, "top", S);
+      const dy = Math.max(30, Math.abs(T.y - J.y) * 0.5);
+      const c1y = T.y > J.y ? T.y - dy : T.y + dy, c2y = T.y > J.y ? J.y + dy : J.y - dy;
+      o.links[i].setAttribute("d", `M${T.x},${T.y}C${T.x},${c1y} ${J.x},${c2y} ${J.x},${J.y + 4.5}`);
+    });
+  }
+  drawMinimap(S);
+}
+// tween
+let anim = null;
+function animateTo(T, dur = 520, stagger = null) {
+  if (prefs.motion === "off") { dur = 1; stagger = null; }
+  const from = JSON.parse(JSON.stringify(cur)), t0 = performance.now();
+  for (const k of Object.keys(T.nodes)) if (!from.nodes[k]) from.nodes[k] = {...T.nodes[k], o: 0, y: T.nodes[k].y + 14};
+  for (const k of Object.keys(T.groups)) if (!from.groups[k]) from.groups[k] = {...T.groups[k]};
+  const ease = t => 1 - Math.pow(1 - t, 3);
+  cancelAnimationFrame(anim);
+  const step = now => {
+    let done = true;
+    const lerp = (a, b, t) => a + (b - a) * t;
+    for (const k in T.nodes) {
+      const d = stagger ? (stagger[k] || 0) : 0;
+      let t = Math.min(1, Math.max(0, (now - t0 - d) / dur)); if (t < 1) done = false; t = ease(t);
+      const a = from.nodes[k], b = T.nodes[k];
+      cur.nodes[k] = {x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), w: b.w, h: b.h, o: lerp(a.o, b.o, t)};
+    }
+    for (const k in T.groups) {
+      let t = Math.min(1, Math.max(0, (now - t0) / dur)); if (t < 1) done = false; t = ease(t);
+      const a = from.groups[k], b = T.groups[k];
+      cur.groups[k] = {x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), w: lerp(a.w, b.w, t), h: lerp(a.h, b.h, t)};
+    }
+    drawFrame(cur);
+    if (!done) anim = requestAnimationFrame(step);
+  };
+  anim = requestAnimationFrame(step);
+}
+function relayout(opts = {}) {
+  LAYOUT = layout();
+  animateTo(LAYOUT, opts.dur || 520, opts.stagger || null);
+}
+function toggleGroup(gid, force) {
+  const col = force !== undefined ? !force : !st.collapsed.has(gid);
+  col ? st.collapsed.add(gid) : st.collapsed.delete(gid);
+  relayout();
+  if (!col) setTimeout(() => focusRect(LAYOUT.groups[gid], 0.95), 80);
+}
+$("#b-expand").onclick = () => { st.collapsed.clear(); relayout(); setTimeout(fitAll, 120); };
+$("#b-collapse").onclick = () => { G.forEach(g => st.collapsed.add(g.id)); relayout(); setTimeout(fitAll, 120); };
+
+// ---------------------------------------------------------------- pan / zoom
+const view = {x: 0, y: 0, k: 1};
+let vAnim = null;
+function applyView() { vp.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`); drawMinimapView(); }
+function animView(to, dur = 480) {
+  if (prefs.motion === "off") dur = 1;
+  const from = {...view}, t0 = performance.now(); cancelAnimationFrame(vAnim);
+  const step = now => { const t = Math.min(1, Math.max(0, (now - t0) / dur)), e = 1 - Math.pow(1 - t, 3);
+    view.x = from.x + (to.x - from.x) * e; view.y = from.y + (to.y - from.y) * e; view.k = from.k + (to.k - from.k) * e; applyView();
+    if (t < 1) vAnim = requestAnimationFrame(step); };
+  vAnim = requestAnimationFrame(step);
+}
+function bounds(S) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const g of Object.values(S.groups)) { x0 = Math.min(x0, g.x); y0 = Math.min(y0, g.y); x1 = Math.max(x1, g.x + g.w); y1 = Math.max(y1, g.y + g.h); }
+  return {x: x0, y: y0, w: x1 - x0, h: y1 - y0};
+}
+function focusRect(r, maxK = 1.4, padTop = 60) {
+  if (!svg.clientWidth) return;  // the graph tab is hidden
+  const W = svg.clientWidth, H = svg.clientHeight;
+  const k = Math.min(maxK, (W - 80) / r.w, (H - padTop - 130) / r.h);
+  animView({k, x: W / 2 - (r.x + r.w / 2) * k, y: padTop + (H - padTop - 40) / 2 - (r.y + r.h / 2) * k});
+}
+function fitAll() { if (LAYOUT) focusRect(bounds(LAYOUT), 1.2); }
+let drag = null;
+// capture the pointer only once it really drags: capturing on pointerdown would retarget the click to the svg
+svg.addEventListener("pointerdown", e => { if (e.button) return; drag = {x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false, pid: e.pointerId}; });
+svg.addEventListener("pointermove", e => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; svg.classList.add("dragging"); try { svg.setPointerCapture(drag.pid); } catch (_) {} } view.x = drag.vx + dx; view.y = drag.vy + dy; applyView(); });
+svg.addEventListener("pointercancel", () => { drag = null; svg.classList.remove("dragging"); });
+svg.addEventListener("pointerup", e => { const m = drag && drag.moved; drag = null; svg.classList.remove("dragging"); if (!m && e.target === svg) clearSel(); });
+svg.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
+  const k = Math.min(3, Math.max(0.12, view.k * f));
+  view.x = mx - (mx - view.x) * k / view.k; view.y = my - (my - view.y) * k / view.k; view.k = k; applyView();
+}, {passive: false});
+$("#z-in").onclick = () => zoomBy(1.25); $("#z-out").onclick = () => zoomBy(0.8); $("#z-fit").onclick = fitAll;
+function zoomBy(f) { const W = svg.clientWidth / 2, H = svg.clientHeight / 2, k = Math.min(3, Math.max(0.12, view.k * f)); animView({k, x: W - (W - view.x) * k / view.k, y: H - (H - view.y) * k / view.k}, 260); }
+
+// minimap
+const mm = $("#mm");
+let mmScale = 1, mmB = null;
+function drawMinimap(S) {
+  const b = bounds(S); mmB = b; const W = 170, H = 104;
+  mmScale = Math.min((W - 10) / b.w, (H - 10) / b.h);
+  let h = "";
+  for (const [gid, g] of Object.entries(S.groups)) h += `<rect x="${5 + (g.x - b.x) * mmScale}" y="${5 + (g.y - b.y) * mmScale}" width="${g.w * mmScale}" height="${g.h * mmScale}" rx="2" fill="${st.collapsed.has(gid) ? "var(--line2)" : "var(--line)"}"/>`;
+  for (const [id, r] of Object.entries(S.nodes)) if (r.o > 0.5) h += `<rect x="${5 + (r.x - b.x) * mmScale}" y="${5 + (r.y - b.y) * mmScale}" width="${Math.max(1.5, r.w * mmScale)}" height="${Math.max(1.5, r.h * mmScale)}" fill="${sc(N.get(id).status)}"/>`;
+  mm.innerHTML = h + `<rect class="vw" id="mm-vw" rx="2"/>`;
+  drawMinimapView();
+}
+function drawMinimapView() {
+  const v = $("#mm-vw"); if (!v || !mmB) return;
+  const x = (-view.x / view.k - mmB.x) * mmScale + 5, y = (-view.y / view.k - mmB.y) * mmScale + 5;
+  v.setAttribute("x", x); v.setAttribute("y", y); v.setAttribute("width", svg.clientWidth / view.k * mmScale); v.setAttribute("height", svg.clientHeight / view.k * mmScale);
+}
+mm.addEventListener("pointerdown", e => {
+  const move = ev => { const r = mm.getBoundingClientRect(); const gx = (ev.clientX - r.left - 5) / mmScale + mmB.x, gy = (ev.clientY - r.top - 5) / mmScale + mmB.y;
+    view.x = svg.clientWidth / 2 - gx * view.k; view.y = svg.clientHeight / 2 - gy * view.k; applyView(); };
+  move(e); mm.setPointerCapture(e.pointerId); mm.onpointermove = move; mm.onpointerup = () => { mm.onpointermove = null; };
+});
+
+// tooltip
+const tipEl = $("#tip");
+function tip(ev, html) { const r = $("#v-graph").getBoundingClientRect(); tipEl.innerHTML = html; tipEl.style.opacity = 1;
+  let x = ev.clientX - r.left + 14, y = ev.clientY - r.top + 14; if (x + 380 > r.width) x = ev.clientX - r.left - 14 - tipEl.offsetWidth; tipEl.style.left = x + "px"; tipEl.style.top = y + "px"; }
+function hideTip() { tipEl.style.opacity = 0; }
+
+// ---------------------------------------------------------------- selection & highlighting
+function related(id) {
+  const up = new Set([id]), down = new Set([id]), es = new Set();
+  const stackD = [id];  // premises (what it depends on)
+  while (stackD.length) { const v = stackD.pop(); for (const e of inEdges.get(v) || []) { es.add(e.id); for (const t of e.tails) if (!down.has(t)) { down.add(t); stackD.push(t); } } }
+  const stackU = [id];  // consequences (what uses it)
+  while (stackU.length) { const v = stackU.pop(); for (const e of outEdges.get(v) || []) { es.add(e.id); if (!up.has(e.head)) { up.add(e.head); stackU.push(e.head); } } }
+  return {nodes: new Set([...up, ...down]), edges: es};
+}
+function applyMarks() {
+  let rel = null;
+  if (st.sel && st.selKind === "node") rel = related(st.sel);
+  if (st.sel && st.selKind === "edge") { const e = E.get(st.sel); rel = {nodes: new Set([e.head, ...e.tails]), edges: new Set([e.id])}; }
+  for (const [id, o] of nodeEl) {
+    const n = o.n;
+    const filt = !visibleByFilter(n);
+    o.ge.classList.toggle("dim", filt || (rel && !rel.nodes.has(id)));
+    o.ge.classList.toggle("sel", st.sel === id);
+    o.ge.classList.toggle("match", !!(st.matches && st.matches.has(id) && st.q));
+    o.ge.classList.toggle("pick", picks.has(id));
+  }
+  for (const [id, o] of edgeEl) {
+    o.ge.classList.toggle("hl", !!(rel && rel.edges.has(id)));
+    o.ge.classList.toggle("dim", !!(rel && !rel.edges.has(id)) || (st.matches && !(st.matches.has(o.e.head))));
+  }
+  for (const [gid, o] of groupEl) o.ge.classList.toggle("dim", !!(st.matches && !o.nodes.some(n => st.matches.has(n.id))));
+  if (Object.keys(cur.nodes).length) drawFrame(cur);
+}
+function select(id, kind, center, attId) {
+  kind = N.has(id) ? "node" : "edge"; if (kind === "edge" && !E.has(id)) return;  // chips may name a node or a proof step
+  st.sel = id; st.selKind = kind;
+  if (kind === "edge" && center) {
+    if (st.view !== "graph") switchView("graph");
+    const e = E.get(id), shut = [e.head, ...e.tails].map(v => N.get(v)?.group).filter(g => st.collapsed.has(g));
+    shut.forEach(g => st.collapsed.delete(g)); if (shut.length) relayout();
+    focusLater(() => { const rs = [e.head, ...e.tails].map(v => LAYOUT.nodes[v]).filter(r => r && r.o > 0.5); if (!rs.length) return;
+      const x0 = Math.min(...rs.map(r => r.x)), y0 = Math.min(...rs.map(r => r.y)), x1 = Math.max(...rs.map(r => r.x + r.w)), y1 = Math.max(...rs.map(r => r.y + r.h));
+      focusRect({x: x0 - 60, y: y0 - 50, w: x1 - x0 + 120, h: y1 - y0 + 100}, 0.95); }, shut.length ? 120 : 0);
+  }
+  if (kind === "node") {
+    const g = N.get(id).group;
+    if (!st.outlineOpen.has(g)) { st.outlineOpen.add(g); renderOutline(); }
+    const needOpen = st.collapsed.has(g);
+    if (needOpen) { st.collapsed.delete(g); relayout(); }
+    if (st.view !== "graph" && center) switchView("graph");
+    if (center) focusLater(() => {
+      const rel = related(id), rs = [...rel.nodes].map(v => LAYOUT.nodes[v]).filter(r => r && r.o > 0.5);
+      const x0 = Math.min(...rs.map(r => r.x)), y0 = Math.min(...rs.map(r => r.y));
+      const x1 = Math.max(...rs.map(r => r.x + r.w)), y1 = Math.max(...rs.map(r => r.y + r.h));
+      let R = {x: x0 - 60, y: y0 - 50, w: x1 - x0 + 120, h: y1 - y0 + 100};
+      const kMin = 0.55, W = svg.clientWidth - 80, Hh = svg.clientHeight - 190, me = LAYOUT.nodes[id];
+      if (Math.min(W / R.w, Hh / R.h) < kMin) { const w = W / kMin, h = Hh / kMin; R = {x: me.x + me.w / 2 - w / 2, y: me.y + me.h / 2 - h / 2, w, h}; }
+      focusRect(R, 0.95);
+    }, needOpen ? 120 : 0);
+    // clicked on the canvas: do not move the view, except to keep the node clear of the panel that slides in
+    else focusLater(() => keepVisible(id), needOpen ? 120 : 0);
+  }
+  $("#main").classList.add("with-detail");
+  renderDetail(attId);
+  applyMarks();
+  document.querySelectorAll("#outline .row").forEach(r => r.classList.toggle("sel", r.dataset.id === id));
+  const row = $(`#outline .row[data-id="${CSS.escape(id)}"]`); row && row.scrollIntoView({block: "nearest", behavior: prefs.motion === "off" ? "auto" : "smooth"});
+}
+function keepVisible(id) {
+  const r = LAYOUT && LAYOUT.nodes[id]; if (!r || !svg.clientWidth) return;
+  const W = svg.clientWidth, H = svg.clientHeight, m = 30, k = view.k;
+  const sx0 = r.x * k + view.x, sx1 = (r.x + r.w) * k + view.x, sy0 = r.y * k + view.y, sy1 = (r.y + r.h) * k + view.y;
+  let dx = 0, dy = 0;
+  if (sx1 > W - m) dx = W - m - sx1; if (sx0 + dx < m) dx = m - sx0;
+  if (sy1 > H - m) dy = H - m - sy1; if (sy0 + dy < m + 60) dy = m + 60 - sy0;
+  if (Math.abs(dx) > 1 || Math.abs(dy) > 1) animView({k, x: view.x + dx, y: view.y + dy}, 360);
+}
+// re-run a pending focus while the canvas is still resizing (the detail panel slides in)
+let pendingFocus = null, pendingUntil = 0, roT = null;
+function focusLater(fn, delay) { pendingFocus = fn; pendingUntil = performance.now() + 600; setTimeout(() => requestAnimationFrame(() => pendingFocus && pendingFocus()), delay); }
+new ResizeObserver(() => { drawMinimapView(); if (pendingFocus && performance.now() < pendingUntil) { clearTimeout(roT); roT = setTimeout(() => pendingFocus && pendingFocus(), 40); } }).observe(svg);
+function clearSel() { st.sel = null; st.selKind = null; $("#main").classList.remove("with-detail"); applyMarks(); document.querySelectorAll("#outline .row.sel").forEach(r => r.classList.remove("sel")); setTimeout(drawMinimapView, 380); }
+
+// ---------------------------------------------------------------- detail panel
+function nchip(id) { const n = N.get(id); return `<span class="nchip" data-go="${esc(id)}"><i style="background:${n ? sc(n.status) : "#999"}"></i>${esc(id)}${n && n.label !== id ? " · " + esc(n.label.length > 26 ? n.label.slice(0, 26) + "…" : n.label) : ""}</span>`; }
+function kv(pairs) { const p = pairs.filter(([k, v]) => v !== undefined && v !== null && String(v).trim() !== ""); return p.length ? `<dl class="kv">${p.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""; }
+function sec(title, body, open = true, n = null) { return body ? `<div class="sec ${open ? "open" : ""}"><h3>${CHEV}${esc(title)}${n != null ? ` <span style="font-weight:400">(${n})</span>` : ""}</h3><div class="coll"><div>${body}</div></div></div>` : ""; }
+function acard(a, open) {
+  const tgt = N.get(a.target) || E.get(a.target);
+  return `<div class="acard ${open ? "open" : ""}" data-att="${esc(a.id)}" style="border-left-color:${cc(a.cat)}">
+    <div class="ah1"><span class="st" style="background:${cc(a.cat)}">${CAT[a.cat]?.[2] || ""} ${esc(attLabel(a))}</span><span class="lab" title="${esc(a.action || "")}">${esc(act(a.action))}</span><span class="meta">${esc(a.id)}${a.date ? " · " + esc(a.date.slice(0, 10)) : ""}${a.cost ? ` · ${T("cost", "成本")} ` + a.cost : ""}</span></div>
+    ${a.title ? `<div class="at">${esc(a.title)}</div>` : ""}
+    <div class="more"><div>
+      ${a.approach ? `<div class="txt" style="margin-top:4px">${esc(a.approach)}</div>` : ""}
+      ${a.differs ? `<div class="note">${T("Differs from earlier attempts: ", "和以往不同：")}${esc(a.differs)}</div>` : ""}
+      ${a.stuck ? `<pre class="goal">${esc(a.stuck)}</pre>` : ""}
+      ${a.lesson ? `<div class="txt" style="margin-top:4px"><b>${T("Lesson: ", "教训：")}</b>${esc(a.lesson)}</div>` : ""}
+      ${kv((a.fields || []).filter(([k, v]) => ![a.approach, a.stuck, a.lesson, a.title].includes(v)))}
+    </div></div>
+    <div class="afoot"><span class="tg">${open ? T("Hide", "收起") : T("Details", "展开详情")}</span>${tgt && st.sel !== a.target ? nchip(a.target) : ""}</div></div>`;
+}
+function renderDetail(attId) {
+  const d = $("#detail"); const id = st.sel; if (!id) { d.innerHTML = ""; return; }
+  if (st.selKind === "edge") {
+    const e = E.get(id);
+    d.innerHTML = `<div class="d-wrap"><div class="d-top"><span class="d-id">${esc(e.id)}</span><span class="st" style="background:${e.glue === "verified" ? sc("proved") : e.glue === "broken" ? sc("refuted") : sc("archived")}">${esc(GLUE[e.glue] || e.glue)}</span><button class="x" title="${T("Close (Esc)", "关闭（Esc）")}">×</button></div>
+      <h2 class="d-title">${esc(e.strategy || T("Proof step", "推导步骤"))}</h2>
+      ${e.informal ? `<div class="txt">${esc(e.informal)}</div>` : ""}
+      ${sec(T("Conclusion", "结论"), nchip(e.head))}${sec(T("Premises (all needed)", "前提（全部需要）"), e.tails.map(nchip).join(" ") || T("none", "无"))}
+      ${e.decl ? sec(T("Lean glue", "Lean 胶水"), `<div class="mono">${esc(e.decl)}</div>`) : ""}
+      ${sec(T("Attempts", "尝试记录"), attOf(e.id).map(a => acard(a, a.id === attId)).join(""), true, attOf(e.id).length)}</div>`;
+    return;
+  }
+  const n = N.get(id), atts = attOf(id), ins = inEdges.get(id), outs = outEdges.get(id), pls = plansOf(id);
+  const b = n.belief;
+  const probs = b && D.meta.scored ? [[T("P(true)", "P(为真)"), b.p_true], [T("P(one attempt)", "P(一次证出)"), b.p_one], [T("P(in horizon)", "P(视野内证出)"), b.p_h], [T("Importance", "重要度"), n.importance]].map(([k, v]) =>
+    v == null ? "" : `<div class="pbar"><span>${k}</span><span class="t"><i style="width:${(100 * v).toFixed(1)}%"></i></span><span class="mono">${v.toFixed(2)}</span></div>`).join("") + `<div class="note">${T(`failure weight ${b.fails} · small-case tests passed ${b.tests}`, `失败 ${b.fails} 次 · 小情形测试通过 ${b.tests} 次`)}${b.s_true != null ? T(` · stated confidence ${b.s_true} / ${b.s_prove}`, ` · 报的置信度 ${b.s_true} / ${b.s_prove}`) : ""}</div>` : "";
+  const routes = ins.map(e => `<div class="route"><div class="rh"><span class="nchip" data-edge="${esc(e.id)}">${esc(e.id)}</span><span>${esc(e.strategy || "")}</span><span class="st" style="background:${e.glue === "verified" ? sc("proved") : e.glue === "broken" ? sc("refuted") : sc("archived")}">${esc(GLUE[e.glue] || e.glue)}</span>${attOf(e.id).length ? badgeHtml(attOf(e.id)) : ""}</div>${e.informal ? `<div class="txt" style="font-size:12px;margin-top:4px">${esc(e.informal)}</div>` : ""}<div class="rt">${e.tails.map(nchip).join("") || `<span class="note">${T("no premises", "无前提")}</span>`}</div></div>`).join("");
+  const order = a => CAT_ORDER.indexOf(a.cat);
+  const attSorted = atts.slice().sort((x, y) => (x.date || "").localeCompare(y.date || "") || order(x) - order(y));
+  d.innerHTML = `<div class="d-wrap"><div class="d-top"><span class="d-id">${esc(n.id)}</span>${n.level ? `<span class="lvl">${esc(n.level)}</span>` : ""}<span class="st" style="background:${sc(n.status)}">${STATUS[n.status]?.[0] || n.status}${n.derived && n.status !== "proved" ? T(" (derivable)", "（可推出）") : ""}</span>${n.root ? `<span class="st" style="background:var(--accent)">${T("root", "根")}</span>` : ""}<button class="x" title="${T("Close (Esc)", "关闭（Esc）")}">×</button></div>
+    <h2 class="d-title">${esc(n.label)}</h2>
+    ${n.informal && n.informal !== n.label ? `<div class="txt">${esc(n.informal)}</div>` : ""}
+    ${n.decl ? sec("Lean", `<div class="mono">${esc(n.decl)}</div>${n.module ? `<div class="note">${esc(n.module)}</div>` : ""}`) : ""}
+    ${sec(T("Probability estimates", "概率估计"), probs)}
+    ${sec(T("Routes that prove it", "证明它的路线"), routes, true, ins.length)}
+    ${sec(T("Used by", "被这些结论用到"), outs.map(e => nchip(e.head)).join(" "), true, outs.length)}
+    ${sec(T("Attempts", "尝试记录"), attSorted.map(a => acard(a, a.id === attId || atts.length <= 2)).join(""), true, atts.length)}
+    ${sec(T("Candidate routes", "候选路线"), pls.map(p => `<div class="pcard"><h4>${esc(p.id)} ${esc(p.title)}</h4>${kv(p.fields.slice(0, 3))}</div>`).join(""), true, pls.length)}
+    ${sec(T("Other fields", "其他记录"), kv(n.fields || []), false)}
+    ${n.tags && n.tags.length ? `<div class="note" style="margin-top:12px">${T("Tags: ", "标签：")}${n.tags.map(esc).join(T(", ", "、"))}</div>` : ""}</div>`;
+  if (attId) setTimeout(() => { const c = $(`.acard[data-att="${CSS.escape(attId)}"]`, d); c && c.scrollIntoView({block: "center", behavior: prefs.motion === "off" ? "auto" : "smooth"}); }, 60);
+}
+function detailClicks(root) {
+  root.addEventListener("click", e => {
+    if (e.target.closest(".x")) return clearSel();
+    const go = e.target.closest("[data-go]"); if (go) return select(go.dataset.go, "node", true);
+    const ed = e.target.closest("[data-edge]"); if (ed) return select(ed.dataset.edge, "edge", false);
+    const h3 = e.target.closest(".sec>h3"); if (h3) return h3.parentElement.classList.toggle("open");
+    const tg = e.target.closest(".tg"); if (tg) { const c = tg.closest(".acard"); c.classList.toggle("open"); tg.textContent = c.classList.contains("open") ? T("Hide", "收起") : T("Details", "展开详情"); return; }
+    const lh = e.target.closest(".lh"); if (lh) { lh.parentElement.classList.toggle("open"); return; }
+    const cf = e.target.closest("[data-cat]"); if (cf) { const c = cf.dataset.cat; st.catOff.has(c) ? st.catOff.delete(c) : st.catOff.add(c); renderAttempts(); return; }
+    const gb = e.target.closest("[data-gb]"); if (gb) { st.attGroupBy = gb.dataset.gb; renderAttempts(); return; }
+  });
+}
+detailClicks($("#detail")); detailClicks($("#v-attempts")); detailClicks($("#v-plans"));
+
+// ---------------------------------------------------------------- attempts view
+function renderAttempts() {
+  const v = $("#v-attempts");
+  if (!D.attempts.length) { v.innerHTML = `<div class="empty">${T("No attempts yet. Record each action with <code>pg log</code>.", "还没有尝试记录。用 <code>pg log</code> 记下每次动作。")}</div>`; return; }
+  const c = catCounts(D.attempts);
+  const chips = CAT_ORDER.filter(k => c[k]).map(k => `<span class="chip ${st.catOff.has(k) ? "off" : ""}" data-cat="${k}"><span class="dot" style="background:${cc(k)}"></span>${CAT[k][0]} <b>${c[k]}</b></span>`).join("");
+  const list = D.attempts.filter(a => !st.catOff.has(a.cat) && (!st.matches || st.matches.has(a.target) || (st.q && (a.title + a.approach + a.lesson).toLowerCase().includes(st.q))));
+  const key = a => st.attGroupBy === "cat" ? (CAT[a.cat]?.[0] || a.cat) : (GM.get((N.get(a.target) || N.get(E.get(a.target)?.head) || {}).group)?.label || T("Other", "其他"));
+  const groups = new Map(); for (const a of list) { const k = key(a); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
+  v.innerHTML = `<div class="lst"><div class="bar2">${chips}<span class="spacer" style="flex:1"></span><span class="chip ${st.attGroupBy === "group" ? "" : "off"}" data-gb="group">${T("By group", "按方向")}</span><span class="chip ${st.attGroupBy === "cat" ? "" : "off"}" data-gb="cat">${T("By outcome", "按结果")}</span></div>
+    <div class="note">${T(`Each attempt is attached to the statement it worked on; click the statement tag to jump to the graph. ${list.length} shown.`, `每条尝试都挂在它攻打的命题上；点命题标签跳到路线图。共 ${list.length} 条。`)}</div>
+    ${[...groups].map(([k, as]) => `<div class="lgrp open"><div class="lh">${CHEV}${esc(k)} <span class="cnt">${as.length}</span> ${badgeHtml(as)}</div><div class="coll"><div>${as.map(a => acard(a, false)).join("")}</div></div></div>`).join("")}</div>`;
+}
+// ---------------------------------------------------------------- plans view
+function renderPlans() {
+  const v = $("#v-plans");
+  if (!D.plans.length) {
+    const rt = D.rec?.routes || [];
+    v.innerHTML = rt.length ? `<div class="lst"><div class="note">${T("Best routes according to pg (posterior means, fail-first order).", "pg 给出的最好路线（后验均值，先败先试顺序）。")}</div>${rt.map((r, i) => `<div class="pcard"><h4>${T("Route", "路线")} ${i + 1} · P=${r.P.toFixed(3)} · ${T("E[cost]", "E[成本]")}=${r.EC.toFixed(2)}</h4><div class="rt">${r.plan.map(x => x.startsWith("X:") ? `<span class="nchip">EXPAND ${esc(x.slice(2))}</span>` : N.has(x) ? nchip(x) : `<span class="nchip" data-edge="${esc(x)}">${esc(x)}</span>`).join(" → ")}</div></div>`).join("")}</div>` : `<div class="empty">${D.meta.root_done ? T("The root is already derivable; no candidate routes left to rank.", "根已可推出，不用再排候选路线。") : T("No candidate routes.", "没有候选路线。")}</div>`;
+    return;
+  }
+  v.innerHTML = `<div class="lst">${D.plans.map(p => `<div class="pcard fade-in"><h4>${esc(p.id)} ${esc(p.title)}</h4>${kv(p.fields)}<div class="rt" style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap">${p.targets.filter(t => N.has(t)).map(nchip).join("")}</div></div>`).join("")}</div>`;
+}
+// ---------------------------------------------------------------- tabs, search, keys
+let fitted = false;
+function firstFit() {
+  const W = svg.clientWidth, b = bounds(LAYOUT); if (fitted || !W) return;  // hidden: wait until the graph is shown
+  fitted = true; const k = Math.min(1.1, (W - 80) / b.w, (svg.clientHeight - 190) / b.h); view.k = k; view.x = W / 2 - (b.x + b.w / 2) * k; view.y = 64 - b.y * k; applyView();
+}
+function switchView(name) {
+  st.view = name;
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.v === name));
+  $("#v-graph").hidden = name !== "graph"; $("#v-attempts").hidden = name !== "attempts"; $("#v-plans").hidden = name !== "plans";
+  if (name === "attempts") renderAttempts(); if (name === "plans") renderPlans(); if (name === "graph") firstFit();
+}
+$("#tabs").addEventListener("click", e => { const t = e.target.closest(".tab"); if (t) switchView(t.dataset.v); });
+$("#n-att").textContent = D.attempts.length || ""; $("#n-plans").textContent = (D.plans.length || (D.rec?.routes || []).length) || "";
+let qT = null;
+$("#q").addEventListener("input", e => { clearTimeout(qT); qT = setTimeout(() => runSearch(e.target.value), 140); });
+$("#q").addEventListener("keydown", e => { if (e.key === "Enter" && st.matches && st.matches.size) select([...st.matches][0], "node", true); if (e.key === "Escape") { e.target.value = ""; runSearch(""); e.target.blur(); } });
+function runSearch(q) {
+  st.q = q.trim().toLowerCase();
+  if (!st.q) st.matches = null;
+  else {
+    st.matches = new Set(D.nodes.filter(n => [n.id, n.label, n.informal, n.decl, ...(n.fields || []).map(f => f[1])].join(" ").toLowerCase().includes(st.q)).map(n => n.id));
+    for (const a of D.attempts) if ([a.title, a.approach, a.lesson, a.stuck, ...(a.fields || []).map(f => f[1])].join(" ").toLowerCase().includes(st.q) && N.has(a.target)) st.matches.add(a.target);
+    if (st.matches.size && st.matches.size <= 40) {
+      let ch = false; for (const id of st.matches) { const g = N.get(id).group; if (st.collapsed.has(g)) { st.collapsed.delete(g); ch = true; } }
+      if (ch) relayout();
+      setTimeout(() => { const rs = [...st.matches].map(v => LAYOUT.nodes[v]).filter(r => r && r.o > 0.5); if (!rs.length) return;
+        const x0 = Math.min(...rs.map(r => r.x)), y0 = Math.min(...rs.map(r => r.y)), x1 = Math.max(...rs.map(r => r.x + r.w)), y1 = Math.max(...rs.map(r => r.y + r.h));
+        focusRect({x: x0 - 60, y: y0 - 50, w: x1 - x0 + 120, h: y1 - y0 + 100}, 0.95); }, ch ? 140 : 0);
+    }
+  }
+  renderOutline(); applyMarks(); if (st.view === "attempts") renderAttempts();
+}
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "/") { e.preventDefault(); $("#q").focus(); }
+  if (e.key === "Escape") { if (!$("#settings").hidden) { toggleSettings(false); $("#b-set").focus(); } else clearSel(); }
+  if (e.key === "f" || e.key === "F") fitAll();
+});
+function showAlerts() {
+  st.sel = null; $("#main").classList.add("with-detail");
+  $("#detail").innerHTML = `<div class="d-wrap"><div class="d-top"><b>${T("Alerts", "警报")}</b><button class="x">×</button></div>${((LANG === "zh" && D.rec.alerts_zh) || D.rec.alerts || []).map(a => { const m = a.match(/^(\S+)\s+(\S+?)[:：]/); return `<div class="acard" style="border-left-color:${cc("fail")}"><div class="at">${esc(m ? m[1] : "")}</div><div class="txt">${esc(a)}</div>${m && (N.has(m[2]) || E.has(m[2])) ? nchip(m[2]) : ""}</div>`; }).join("")}</div>`;
+}
+// ---------------------------------------------------------------- settings
+function renderSettings() {
+  const row = (k, name, opts) => `<div class="set-row"><span>${name}</span><span class="seg" role="group" aria-label="${name}">${opts.map(([v, l]) => `<button data-k="${k}" data-v="${v}" aria-pressed="${prefs[k] === v}">${l}</button>`).join("")}</span></div>`;
+  const onOff = [["on", T("On", "开")], ["off", T("Off", "关")]];
+  $("#settings").innerHTML = `<h3>${T("Settings", "设置")}</h3>`
+    + row("theme", T("Appearance", "外观"), [["system", T("System", "跟随系统")], ["light", T("Light", "浅色")], ["dark", T("Dark", "深色")]])
+    + row("lang", T("Language", "语言"), [["en", "English"], ["zh", "中文"]])
+    + row("motion", T("Animation", "动效"), onOff) + row("map", T("Minimap", "小地图"), onOff)
+    + `<div class="set-keys">${T("Keys: / search · F fit to window · Esc close", "快捷键：/ 搜索 · F 适配窗口 · Esc 关闭")}</div>`;
+}
+function toggleSettings(open) {
+  if (open) renderSettings();
+  $("#settings").hidden = !open; $("#b-set").setAttribute("aria-expanded", open);
+}
+$("#b-set").addEventListener("click", () => toggleSettings($("#settings").hidden));
+$("#settings").addEventListener("click", e => {
+  const b = e.target.closest("button[data-k]"); if (!b || prefs[b.dataset.k] === b.dataset.v) return;
+  const {k, v} = b.dataset; savePref(k, v);
+  if (k === "lang") {  // the text is set once at load, so reload; the open groups, selection and tab come back
+    try { sessionStorage.setItem("pg-board.kept", JSON.stringify({board: location.pathname, collapsed: [...st.collapsed], outlineOpen: [...st.outlineOpen], sel: st.sel, selKind: st.selKind, view: st.view})); } catch (_) {}
+    return location.reload();
+  }
+  applyPrefs(); renderSettings(); $(`#settings button[data-k="${k}"][data-v="${v}"]`).focus();
+  if (k === "map") drawMinimapView();
+});
+document.addEventListener("pointerdown", e => { if (!$("#settings").hidden && !e.target.closest("#settings,#b-set")) toggleSettings(false); });
+// ---------------------------------------------------------------- legend
+$("#lg").innerHTML = STATUS_ORDER.filter(s => D.nodes.some(n => n.status === s)).map(s => `<span class="li"><i style="background:${sc(s)}"></i>${STATUS[s][0]}</span>`).join("")
+  + `<span class="li"><svg width="28" height="10"><path d="M0 5H22" stroke="${sc("proved")}" stroke-width="1.6"/><circle cx="23" cy="5" r="3.5" fill="${sc("proved")}"/></svg>${T("Verified proof step", "已验证的推导")}</span>`
+  + `<span class="li"><svg width="28" height="10"><path d="M0 5H22" stroke="${css("--line2")}" stroke-width="1.6" stroke-dasharray="4 3"/><circle cx="23" cy="5" r="3.5" fill="var(--panel)" stroke="${css("--ink2")}"/></svg>${T("Sketched proof step (● = all premises needed)", "草图推导（● = 前提全部需要）")}</span>`
+  + CAT_ORDER.filter(k => D.attempts.some(a => a.cat === k)).map(k => `<span class="li" style="color:${cc(k)};font-weight:700">${CAT[k][2]}<span style="color:var(--ink2);font-weight:400">${CAT[k][0]}</span></span>`).join("")
+  + (picks.size ? `<span class="li"><svg width="14" height="14"><rect x="2" y="2" width="10" height="10" rx="3" fill="none" stroke="var(--accent)" stroke-width="2"/></svg>${T("Recommended next step (pulsing)", "推荐的下一步（脉冲）")}</span>` : "")
+  + `<span class="li" style="color:var(--muted)">${T("Conclusions above, premises below · scroll to zoom · drag to pan · click a group title to fold it", "结论在上、前提在下 · 滚轮缩放 · 拖动平移 · 点分组标题折叠")}</span>`;
+
+// ---------------------------------------------------------------- boot
+renderHeader(); renderOutline(); buildGraph();
+LAYOUT = layout();
+const stagger = {}; { const ys = [...new Set(Object.values(LAYOUT.nodes).map(r => r.y))].sort((a, b) => a - b); for (const [k, r] of Object.entries(LAYOUT.nodes)) stagger[k] = Math.min(600, ys.indexOf(r.y) * 70 + (r.x % 400) / 4); }
+for (const [k, g] of Object.entries(LAYOUT.groups)) cur.groups[k] = {...g};
+animateTo(LAYOUT, 600, stagger);
+requestAnimationFrame(firstFit);
+applyMarks();
+if (kept) requestAnimationFrame(() => { if (kept.sel) select(kept.sel, kept.selKind, kept.view === "graph"); if (kept.view !== "graph") switchView(kept.view); });  // after the first fit above
+window.addEventListener("resize", () => drawMinimapView());
+})();
+</script>
+</body>
+</html>
