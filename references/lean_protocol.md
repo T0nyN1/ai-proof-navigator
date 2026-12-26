@@ -25,7 +25,8 @@ The last two are found by a text search of the node's and glue's own files, not 
 - **Open node:** `theorem N17 : <statement> := by sorry`. The statement has to type-check from the start, so a badly typed statement shows up when the node is created.
 - **Glue:** `theorem E08 (h0 : type_of% @N3) (h1 : type_of% @N5) : type_of% @N0 := …`. A glue proof may not use `sorry`. The premises may appear only as hypotheses; referring to the `sorry` stub of a node is caught by the axiom check.
 - **Proved node:** the same declaration with the `sorry` replaced by a proof. A node can also be derived from verified glue whose premises are all proved.
-- **`external` node:** a result from the literature that has not been formalized. It is scored like an open node, so it does raise P(root), but it never counts as proved, so a route that needs it cannot make the root derivable. For a conditional theorem, state it explicitly with the external result as a hypothesis, and say in the report that it is conditional.
+- **`cited` node:** proved elsewhere, not audited here. The score takes it as given, but it never counts as proved, so the root does not become derivable and no `Final.lean` is written. Give it a Lean statement and a proof, and the audit turns it into `proved`; if that proof breaks later, it falls back to `cited`.
+- **`external` node:** an outside claim that has not been formalized. It is scored like an open node, so it does raise P(root), but it never counts as proved, so a route that needs it cannot make the root derivable. For a conditional theorem, state it explicitly with the external result as a hypothesis, and say in the report that it is conditional.
 
 ## 3. The audit
 
@@ -35,7 +36,7 @@ The last two are found by a text search of the node's and glue's own files, not 
 - fingerprint changed: `DRIFT` alert, and the item no longer counts as proved;
 - forbidden axiom or construct, or a glue theorem of the wrong type: `TAINTED` alert, and the item does not pass.
 
-The audit looks only at declarations registered in the graph. Two statuses are set by hand with `pg set`, without a check: `library` (checked again as part of `Final.lean`, if it is used) and `refuted`. To have Lean check a refutation, register the negation as a node of its own, audit it, and compare the two statements before marking the original.
+The audit looks only at declarations registered in the graph. A `library` node must name a declaration that exists, has no `sorry` and uses only the allowed axioms; otherwise it stops counting. Two statuses are set by hand and not checked: `cited`, which never counts as proved, and `refuted`. To have Lean check a refutation, register the negation as a node of its own, audit it, and compare the two statements before marking the original.
 
 **Lean decides, not the documents.** If the project also keeps a theorem registry, the registry follows the audit: list the axioms of each theorem, and write unproved parts as explicit assumptions.
 

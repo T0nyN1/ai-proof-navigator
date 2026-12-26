@@ -22,7 +22,9 @@ Each node is a statement, normally the type of one Lean declaration.
 | Field in `graph.json` | Meaning |
 |---|---|
 | `id` | short id, such as `N17` |
-| `kind` | `target` (the root), `lemma` (an intermediate statement you proposed), `library` (already in Mathlib), `external` (from the literature, not formalized) |
+| `kind` | `target` (the root), `lemma` (an intermediate statement you proposed), `library` (already in Mathlib), `cited` (proved elsewhere, not audited here), `external` (an outside claim) |
+| `origin` | `literature`, `local` or `mathlib`: where the statement comes from. Independent of the status: a published theorem that you have formalized is `proved` with origin `literature`. If it is not set, it follows from the kind; the root is always shown as the problem |
+| `vs_root`, `open_problem` | strength compared with the root, and whether the statement is a known unsolved problem (`scoring.md`, section 2.5) |
 | `lean_decl`, `lean_module` | full name and module of the Lean declaration; may be empty |
 | `lean_type`, `hash` | the elaborated type and its fingerprint, set by the first audit. If the statement changes, the fingerprint changes and the item no longer counts as proved |
 | `informal` | the statement in words, one or two sentences |
@@ -30,7 +32,8 @@ Each node is a statement, normally the type of one Lean declaration.
 | `belief` | the scoring parameters: probability of truth and the Beta distribution for provability (`scoring.md`, section 2) |
 | `cost` | expected cost of one standard attempt (`scoring.md`, section 2.4) |
 | `tags` | techniques and areas, such as `induction`, `p-adic`, `finite-check`. Used to find related failures; the first tag is also the node's group on the board |
-| `provenance` | where it came from: a file, a paper, a Mathlib name, an EXPAND |
+| `provenance` | the source (`--source`): a paper with theorem number, a file, a Mathlib name, an EXPAND. Required for `cited` |
+| `list` | set when the node came from a registered list: which list, and the state of the entry at the last sync |
 | `attempts` | ids of its attempts |
 
 **The status "proved" comes only from Lean:**
@@ -38,11 +41,12 @@ Each node is a statement, normally the type of one Lean declaration.
 | `status` | When |
 |---|---|
 | `proved` | the declaration compiles, has no `sorry`, uses only `propext`, `Quot.sound` and `Classical.choice`, and its fingerprint matches |
-| `library` | a theorem already in Mathlib or another library; you set it, and the audit of `Final.lean` checks it again |
+| `library` | a theorem already in Mathlib or another library. You set it and must give its Lean name; the audit checks that it exists, has no `sorry` and uses only the allowed axioms |
+| `cited` | proved elsewhere: a published theorem, or a Lean proof in another project. You set it and must give the source. **Scored as given, but never counts as proved**; it becomes `proved` once it is formalized here and passes the audit |
 | `refuted` | you set it, after proving the negation in Lean (for example with `decide` on a concrete counterexample). `pg set` does not check it; see `lean_protocol.md`, section 3 |
 | `open` | has a Lean statement (a `sorry` stub), not proved yet |
 | `informal` | only in words. It cannot take part in the final proof until it is formalized |
-| `external` | a result from the literature, not formalized. Scored like an open node, but never counts as proved |
+| `external` | an outside claim you do not want to rely on yet, such as an unreviewed preprint. Scored like an open node, and never counts as proved |
 | `archived` | no longer scored, but its history and failures are kept |
 
 ## 3. Edges: proof steps
@@ -96,7 +100,7 @@ In the directory where `pg init` was run:
 
 ```
 proofgraph/
-├── graph.json          the only structured data: nodes, edges, attempts, beliefs
+├── graph.json          the only structured data: nodes, edges, attempts, beliefs, registered lists
 ├── ROUTEMAP.md         written by `pg render`: Mermaid graph, best routes, key nodes, next steps
 ├── BOARD.html          written by `pg board`: the interactive board
 ├── attempts/           one note per attempt
@@ -123,9 +127,10 @@ Calibration records are also appended to a file shared by all projects, `~/.clau
 - **Language.** The page contains its interface in English and Chinese. `--lang`, the project setting from `pg init --lang`, or `PG_LANG` decides which one it opens in the first time. A choice made on the page is remembered by the browser and takes precedence from then on. Your own statements and notes are never translated.
 - **Settings.** The button at the bottom left sets the appearance (system, light, dark), the language, animation and the minimap.
 - **Scoring.** By default it runs the same scoring as `pg next` and shows P(root), the budget, alerts, the recommended action and each node's probabilities. `--no-score` skips this.
+- **Origin.** Cards are tinted and tagged by origin: the problem, published results, local work, Mathlib. The coloured bar at the left is still the status. Each origin has a filter in the header.
 - **Layout.** Within a group, conclusions are above and premises below. An edge is drawn as a junction point below its conclusion, to which the premises connect: "these premises together". A group folds into a card with a status bar and attempt counts.
 - **Optional `board` fields.** The graph, nodes and attempts may have a `board` field, which all other commands ignore. It is meant for data imported from other formats:
-  - on the graph: `groups` (names and order; without it nodes are grouped by their first tag), `plans` (candidate routes), `scored: false`, `title`, `subtitle`, `expand_default`;
+  - on the graph: `groups` (names and order; without it nodes are grouped by their first tag, and untagged ones by origin; listed results that no step uses yet are kept apart from the routes), `plans` (candidate routes), `scored: false`, `title`, `subtitle`, `expand_default`;
   - on a node: `group`, `level` (a badge), `label`, `fields`;
   - on an attempt: `category`, `label`, `title`, `fields`.
 - **Categories of attempts.** Outcomes map to success, partial, failed, refuted, shelved and expansion, each with a colour and a symbol. Imported data can also use `ceiling`, `covered`, `retracted` and `process`.

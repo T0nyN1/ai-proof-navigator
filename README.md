@@ -14,6 +14,8 @@ Proving a hard theorem is mostly trial and error: you try a route, it fails, you
 - **Remembers failures.** Each attempt is logged with its outcome (`stuck`, `lean_error`, `budget_out`, `partial`, `refuted`, ...), the goal it got stuck on and the lesson learned. Before a new attempt the skill must state how it differs from the earlier ones. Partial proofs turn their remaining goals into new nodes.
 - **Lets Lean decide.** `pg audit` builds the project and decides from Lean which lemmas and steps count as proved. It rejects `sorry`, non-standard axioms (including `native_decide`), changed statements (type fingerprints) and glue theorems whose type is not "premises → conclusion". When the target becomes derivable, it assembles a `Final.lean` and audits that too. The self test checks seven kinds of cheating.
 - **Chooses the next step.** Each lemma carries two numbers: the probability that it is true, and a Beta belief about whether one attempt proves it if it is true. The model's stated confidence is only the prior; logged outcomes update it. Repeated failures lower the truth estimate and push towards a counterexample search. `pg next` picks the action with the largest expected gain in P(target proved) per unit cost. It runs a Monte Carlo estimate over the graph, so shared lemmas are counted correctly, and it can stay within a budget you set. Cheap actions (library search, small-case tests, glue) come first.
+- **Puts known results next to your own.** The graph shows the problem, the published results you can use, and the local work, each marked by origin. `pg import --list` reads a Markdown or JSON library of results, and `pg next` warns when the graph falls behind it. Published theorems count as given in the score, but never as proved.
+- **Does not flatter open problems.** If the target is unsolved, any lemma that is enough for it on its own is capped near 0, however confident the model is. Restating the target many times does not raise the estimate either.
 - **Shows it all on a board.** `pg board` writes `proofgraph/BOARD.html`, a single offline page:
   - an outline and a layered graph with collapsible groups;
   - route highlighting;
@@ -63,6 +65,8 @@ You can also call the command-line tool yourself (`python3 scripts/pg.py --help`
 | `pg next` | recommend the next action(s) |
 | `pg failures <id>` | show earlier failures on a node and its relatives |
 | `pg status`, `pg score`, `pg render` | table, P(root) and importance, `ROUTEMAP.md` |
+| `pg import --list`, `pg sync` | bring in a library of results; catch up when it has changed |
+| `pg cap` | show or change the cap for open problems; a change needs a reason |
 | `pg board` | write the interactive `BOARD.html` |
 | `pg budget`, `pg calib` | set a budget; calibration diagnostics |
 
@@ -108,16 +112,17 @@ Our design choices are:
 
 1. **Two numbers per lemma.** Each lemma has a probability of being true and a Beta belief about per-attempt success if true. Repeated failures lower the truth estimate by Bayes' rule.
 2. **Next action by gain per cost.** The next action maximizes the Monte Carlo gain in P(root proved within budget) per unit cost. This handles shared lemmas, because it is Birnbaum importance from reliability theory. A "new decomposition" option takes part in the same comparison, in the spirit of [AB-MCTS](https://arxiv.org/abs/2503.04412)'s GEN node.
-3. **Confidence only as a prior.** The model's stated confidence is only a prior. Outcomes and direct truth evidence are logged for calibration diagnostics. Fitting a calibration map is disabled in 0.2, because a Platt fit hurt in simulation.
+3. **Confidence only as a prior.** The model's stated confidence is only a prior. Outcomes and direct truth evidence are logged for calibration diagnostics. Fitting a calibration map has been disabled since 0.2, because a Platt fit hurt in simulation.
 4. **"Proved" only from Lean.** Whether something is proved is read from Lean at every audit: sorry, axioms and statement fingerprints.
 
 Each ingredient has precedents: search theory, reliability theory, Simon–Kadane ordering, and LEVER's binned estimates. As of December 2026 we have not seen them combined in an LLM proof agent. This is a tool, not a claim of a new algorithm.
 
 ## Status and limits
 
-- Version 0.2. It is tested end to end on core Lean (self test, 18 checks). The importer has been run read-only on a Mathlib project. A full `pg audit` on a large Mathlib project has not been exercised much yet.
+- Version 0.3.1. It is tested end to end on core Lean (self test, 27 checks). Graphs from 0.2 still load; `pg migrate` adds the new fields. The importer has been run read-only on a Mathlib project. A full `pg audit` on a large Mathlib project has not been exercised much yet.
 - `refuted` is set by hand. The skill tells Claude to prove the negation in Lean first, but `pg set` does not check that.
-- A result from the literature can be added as an `external` node, but it never counts as proved. A route that needs one does not complete the target; for a conditional theorem you state the assumption yourself.
+- Results from the literature (`cited`, or `external` for claims you do not rely on yet) never count as proved. A route that needs one does not complete the target; for a conditional theorem you state the assumption yourself.
+- Whether a lemma is as hard as an open target is mostly your or the model's judgement. Only lemmas that Lean shows to be sufficient on their own are detected automatically.
 - Everything is in English by default. The board and `ROUTEMAP.md` also come in Chinese: use the board's Settings button, or `pg init --lang zh` for a whole project. Your own statements and notes are never translated. `references/algorithm_exploration.md` is a condensed translation of a longer Chinese note.
 - `pg audit` runs `lake build` and writes stub files under the module prefix you choose. The skill asks before touching an existing project.
 

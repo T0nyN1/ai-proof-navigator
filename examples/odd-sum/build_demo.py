@@ -65,32 +65,41 @@ def main():
     sh(["lake", "build"], lean)
 
     pg("init", "--lean-root", str(lean), "--module-prefix", "Demo.PG", "--root-decl", "Demo.oddSum_eq_sq",
-       "--root-module", "Demo.Root", "--imports", "Demo.Root", "--budget", "8",
+       "--root-module", "Demo.Root", "--imports", "Demo.Root", "--budget", "8", "--open-problem", "no",
        "--informal", "1 + 3 + ... + (2n-1) = n² for every natural number n")
     pg("audit")
 
+    # published results that could be used, from a small list
+    shutil.copy(HERE / "known_results.md", work)
+    pg("import", "--list", "known_results.md", "--origin", "literature", "--levels", "textbook=cited")
+
     # Route A: induction (base case + step)
     pg("add-node", "--id", "N1", "--stmt", "Demo.oddSum 0 = 0 * 0", "--tags", "Route A · induction",
-       "--informal", "Base case: the empty sum is 0", "--s-true", "0.95", "--s-prove", "0.95")
+       "--informal", "Base case: the empty sum is 0", "--s-true", "0.95", "--s-prove", "0.95",
+       "--reason", "true by computation")
     pg("add-node", "--id", "N2", "--stmt", "∀ n : Nat, Demo.oddSum n = n * n → Demo.oddSum (n + 1) = (n + 1) * (n + 1)",
        "--tags", "Route A · induction", "--testable",
-       "--informal", "Step: adding 2n+1 to n² gives (n+1)²", "--s-true", "0.95", "--s-prove", "0.7")
+       "--informal", "Step: adding 2n+1 to n² gives (n+1)²", "--s-true", "0.95", "--s-prove", "0.7",
+       "--reason", "an identity between polynomials; only the arithmetic automation is uncertain")
     pg("add-edge", "--id", "E0", "--head", "N0", "--tails", "N1,N2", "--strategy", "induction",
        "--informal", "Nat.rec on n with base N1 and step N2")
 
     # Route B: double the sum, then cancel the factor 2
     pg("add-node", "--id", "N3", "--stmt", "∀ n : Nat, 2 * Demo.oddSum n = 2 * (n * n)",
        "--tags", "Route B · doubling", "--informal", "Twice the sum is 2n² (pair the terms Gauss-style)",
-       "--s-true", "0.95", "--s-prove", "0.3")
+       "--s-true", "0.95", "--s-prove", "0.3",
+       "--reason", "classical, but the pairing needs reindexing lemmas for sums")
     pg("add-node", "--id", "N5", "--stmt", "∀ a b : Nat, 2 * a = 2 * b → a = b",
-       "--tags", "Route B · doubling", "--informal", "Cancel the factor 2", "--s-true", "0.95", "--s-prove", "0.95")
+       "--tags", "Route B · doubling", "--informal", "Cancel the factor 2", "--s-true", "0.95", "--s-prove", "0.95",
+       "--reason", "linear arithmetic")
     pg("add-edge", "--id", "E1", "--head", "N0", "--tails", "N3,N5", "--strategy", "double and cancel",
        "--informal", "apply N5 to N3 n")
 
     # Route C: a tempting off-by-one recurrence
     pg("add-node", "--id", "N4", "--stmt", "∀ n : Nat, Demo.oddSum (n + 1) = Demo.oddSum n + 2 * n",
        "--tags", "Route C · recurrence", "--testable",
-       "--informal", "Each new odd number is 2n (off by one)", "--s-true", "0.7", "--s-prove", "0.7")
+       "--informal", "Each new odd number is 2n (off by one)", "--s-true", "0.7", "--s-prove", "0.7",
+       "--reason", "looks like the definition, but the index is not checked")
     pg("add-edge", "--id", "E2", "--head", "N2", "--tails", "N4", "--strategy", "rewrite",
        "--informal", "rewrite the step with the recurrence")
 

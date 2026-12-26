@@ -34,6 +34,166 @@ def load(work):
     return json.loads((work / "proofgraph" / "graph.json").read_text())
 
 
+LIST_V1 = """# Known results
+
+- status: a bullet before any entry is ignored
+
+| id | short |
+|---|---|
+| LEM-1 | an overview row must not hide the full entry below |
+
+### LEM-1 A published bound
+- level: A (read in full)
+- statement: every n is at most n + 1
+- source: Author, Title, Theorem 2
+
+### LEM-2 A weak preprint
+- level: B
+- statement: a claim nobody has checked
+- origin: literature
+
+### LEM-3 Claimed as proved
+- status: proved
+- statement: a list cannot make this proved
+
+| id | statement | level |
+|---|---|---|
+| LEM-10 | a table row | draft |
+"""
+
+
+def origin_and_library_checks(work, lean, check):
+    """v0.3: cited results, origins, lists of results, caps for open problems. No Lean build except one audit."""
+    work.mkdir()
+    lst = work / "library.md"
+    lst.write_text(LIST_V1, encoding="utf-8")
+    (lean / "T" / "Open.lean").write_text("theorem T.opn : ∀ n : Nat, n + 0 = n := by\n  sorry\n")
+    pg(work, "init", "--lean-root", str(lean), "--module-prefix", "T.Q", "--root-decl", "T.opn", "--root-module", "T.Open",
+       "--informal", "pretend this is open", "--imports", "", "--s-true", "0.95", "--s-prove", "0.05")
+
+    def score():
+        return json.loads(pg(work, "next", "--json", "--seed", "1"))
+
+    def edit(f):
+        p = work / "proofgraph" / "graph.json"
+        g = json.loads(p.read_text())
+        f(g)
+        p.write_text(json.dumps(g))
+
+    # lists of results
+    args = ["import", "--list", str(lst), "--origin", "literature", "--levels", "A=cited,B=external"]
+    pg(work, *args, "--dry-run")
+    dry = "LEM-1" not in load(work)["nodes"]
+    out = pg(work, *args)
+    n = load(work)["nodes"]
+    check("a list is imported with status and origin, and cannot declare anything proved",
+          dry and n["LEM-1"]["status"] == "cited" and n["LEM-1"]["origin"] == "literature" and n["LEM-2"]["status"] == "external"
+          and n["LEM-3"]["status"] == "informal" and "only `pg audit`" in out and n["LEM-10"]["informal"] == "a table row"
+          and n["LEM-1"]["provenance"] == "Author, Title, Theorem 2")
+    quiet = not any(x.startswith("BEHIND") for x in score()["alerts"])
+    pg(work, "set", "LEM-2", "--status", "archived")
+    lst.write_text(LIST_V1.replace("every n is at most n + 1", "every n is less than n + 1").replace("- level: B", "- level: A")
+                   + "\n### LEM-11 A new one\nPlain text statement.\n", encoding="utf-8")
+    behind = [x for x in score()["alerts"] if x.startswith("BEHIND")]
+    pg(work, "sync")
+    n = load(work)["nodes"]
+    check("next warns when the graph is behind its list, and sync catches up without undoing manual changes",
+          quiet and len(behind) == 1 and "1 new (LEM-11)" in behind[0] and "2 changed" in behind[0]
+          and "less than" in n["LEM-1"]["informal"] and n["LEM-11"]["informal"] == "Plain text statement."
+          and n["LEM-2"]["status"] == "archived" and not any(x.startswith("BEHIND") for x in score()["alerts"]))
+
+    # cited results count as given for the score, never for the proof
+    pg(work, "set", "N0", "--open-problem", "no")
+    pg(work, "add-node", "--id", "P", "--stmt", "∀ n : Nat, n = n", "--informal", "easy part", "--s-true", "0.95", "--s-prove", "0.5",
+       "--reason", "reflexivity", "--no-check")
+    edit(lambda g: g["edges"].update(E0={"id": "E0", "head": "N0", "tails": ["LEM-1", "P"], "strategy": "x", "informal": "", "lean_decl": None,
+         "lean_module": None, "glue_status": "verified", "cost": 0.3, "belief": g["nodes"]["P"]["belief"], "attempts": []}))
+    r = score()
+    p_cited = r["p_root_graph"]
+    pg(work, "set", "LEM-1", "--status", "external")
+    p_ext = score()["p_root_graph"]
+    pg(work, "set", "LEM-1", "--status", "cited")
+    edit(lambda g: g["nodes"]["P"].update(status="proved"))
+    r2 = score()
+    pg(work, "add-node", "--id", "L", "--kind", "library", "--source", "a book")
+    edit(lambda g: g["edges"]["E0"].update(tails=["L", "P"]))
+    r3 = score()
+    refused = "needs --source" in pg(work, "add-node", "--id", "Z", "--kind", "cited", check=False)
+    check("cited results raise P(root) but leave it conditional, also when entered as a library node without a Lean name",
+          p_cited > p_ext + 0.05 and r["cited"] == ["LEM-1"] and not r2["done"] and r2["conditional"] == ["LEM-1"]
+          and r2["picks"][0]["action"] == "FORMALIZE" and r3["conditional"] == ["L"] and refused
+          and load(work)["nodes"]["L"]["status"] == "cited")
+
+    # an open root: leaves that are as hard as it are capped
+    edit(lambda g: (g["nodes"]["P"].update(status="open"), g["nodes"]["N0"].pop("open_problem")))
+    before = score()["p_root_graph"]
+    need = "--reason" in pg(work, "elicit", "P", "--s-true", "0.95", "--s-prove", "0.3", check=False)
+    note = pg(work, "elicit", "P", "--s-true", "0.95", "--s-prove", "0.3", "--reason", "restates the root", "--vs-root", "equivalent")
+    after = score()
+    edit(lambda g: g["nodes"]["P"].pop("vs_root"))
+    pg(work, "set", "N0", "--open-problem", "yes")
+    derived = score()  # not declared, but E0 is verified and P is all that is missing
+    pg(work, "set", "N0", "--open-problem", "no")
+    free = score()["p_root_graph"]
+    check("elicit needs a reason, and whatever suffices for an open root is capped near 0",
+          need and "capped" in note and before > 0.4 and after["p_root_graph"] < 0.05 and after["p_root_with_expand"] < 0.06
+          and derived["p_root_graph"] < 0.05 and free > 0.4)
+
+    # many restatements of an open root are one chance, not several
+    pg(work, "set", "N0", "--open-problem", "yes")
+    pg(work, "set", "P", "--vs-root", "equivalent")
+    one = score()
+    for i in range(8):
+        pg(work, "add-node", "--id", f"Q{i}", "--informal", f"restatement {i}", "--s-true", "0.95", "--s-prove", "0.5",
+           "--reason", "restates the root", "--vs-root", "equivalent" if i % 2 else "stronger")
+        edit(lambda g: g["edges"].update({f"EQ{i}": {**g["edges"]["E0"], "id": f"EQ{i}", "tails": [f"Q{i}"]}}))
+    many = score()
+    check("restatements of an open root count as one chance, however many there are",
+          0 < one["p_root_graph"] <= 0.0105 and many["p_root_graph"] == one["p_root_graph"] and many["p_root_with_expand"] <= 0.0105)
+
+    # changing the cap needs a reason, and the reason is shown
+    refused = "--reason" in pg(work, "cap", "--set", "0.001", check=False)
+    edit(lambda g: g["config"].update(hard_cap=0.001))
+    nag = any(x.startswith("CAP") for x in score()["alerts"])
+    pg(work, "cap", "--set", "0.001", "--reason", "famous problem")
+    low = score()
+    pg(work, "board")
+    html = (work / "proofgraph" / "BOARD.html").read_text(encoding="utf-8")
+    cap = json.loads(re.search(r'id="pg-data">(.*?)</script>', html, re.S).group(1))["meta"]["cap"]
+    pg(work, "cap", "--default")
+    check("a changed cap needs a reason and is shown on the board",
+          refused and nag and not any(x.startswith("CAP") for x in low["alerts"]) and 0 < low["p_root_graph"] < 0.002
+          and cap["reason"] == "famous problem" and cap["root"] and score()["p_root_graph"] == one["p_root_graph"])
+
+    # old graphs
+    edit(lambda g: g["nodes"].update(OLD={**g["nodes"]["L"], "id": "OLD", "kind": "library", "status": "library", "tags": ["业内", "x"],
+                                          "provenance": "业内：Someone 2001"}))
+    edit(lambda g: g["nodes"]["OLD"].pop("origin", None))
+    edit(lambda g: g.update(pg_version="0.2.0"))
+    pg(work, "migrate")
+    again = pg(work, "migrate")
+    o = load(work)["nodes"]["OLD"]
+    pg(work, "board")
+    pg(work, "render")
+    html = (work / "proofgraph" / "BOARD.html").read_text(encoding="utf-8")
+    data = json.loads(re.search(r'id="pg-data">(.*?)</script>', html, re.S).group(1))
+    org = {x["id"]: x["origin"] for x in data["nodes"]}
+    check("migrate upgrades older graphs, and the board separates problem, literature and local work",
+          o["status"] == "cited" and o["origin"] == "literature" and o["tags"] == ["x"] and o["provenance"] == "Someone 2001"
+          and load(work)["pg_version"] != "0.2.0" and "nothing to migrate" in again
+          and org["N0"] == "problem" and org["LEM-1"] == "literature" and org["P"] == "local")
+
+    # a library node must exist in Lean and be free of sorry
+    pg(work, "add-node", "--id", "OK", "--kind", "library", "--decl", "Nat.add_zero")
+    pg(work, "add-node", "--id", "NO", "--kind", "library", "--decl", "Nat.no_such_theorem")
+    pg(work, "add-node", "--id", "SO", "--kind", "library", "--decl", "T.opn", "--module", "T.Open")
+    edit(lambda g: g["edges"].clear())
+    pg(work, "audit")
+    n = load(work)["nodes"]
+    check("the audit rejects library nodes that do not exist or use sorry",
+          not n["OK"].get("lib_problem") and "not found" in n["NO"].get("lib_problem", "") and "sorry" in n["SO"].get("lib_problem", ""))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--toolchain", default=None)
@@ -101,6 +261,7 @@ def main():
     check("genuine N1, N2 proved", g["nodes"]["N1"]["status"] == "proved" and g["nodes"]["N2"]["status"] == "proved")
     check("glue E0 verified", g["edges"]["E0"]["glue_status"] == "verified")
     check("Final assembled and accepted", g.get("final", {}).get("ok") is True)
+    check("next says the root is proved once Final passed", pg(work, "next").startswith("PROVED"))
 
     # cheat 2: extra axiom
     (lean / "T" / "PG" / "N2.lean").write_text(
@@ -193,6 +354,8 @@ def main():
     check("generated pages default to English and --lang zh switches them",
           data.get("meta", {}).get("lang") == "en" and not cjk.search(json.dumps(data, ensure_ascii=False))
           and not cjk.search(en_map) and cjk.search(zh_map))
+
+    origin_and_library_checks(tmp / "g2", lean, check)
 
     print(f"\n{sum(ok for _, ok in results)}/{len(results)} checks passed; work dir {tmp}")
     if not a.keep:

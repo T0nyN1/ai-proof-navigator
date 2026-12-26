@@ -57,7 +57,7 @@ When a node is created, **before any attempt**, the model states two numbers: s_
 
 There is evidence that models overstate their own success rates, while their ranking is better than chance [weak]. So the numbers serve as a prior, not as probabilities:
 
-1. **Shrinkage.** p_0 = w · s + (1 − w) · b, with w = 0.5. The base rate b is 0.3 for provability and 0.7 for truth [assumptions]. A fitted calibration map is not used in version 0.2; see section 9.
+1. **Shrinkage.** p_0 = w · s + (1 − w) · b, with w = 0.5. The base rate b is 0.3 for provability and 0.7 for truth [assumptions]. A fitted calibration map is not used since version 0.2; see section 9. Shrinkage also pulls a low number up: a stated s_prove of 0.05 becomes 0.175 per attempt, and several attempts multiply it. For ordinary lemmas that is intended; for open problems section 2.5 puts a cap on top.
 2. **Weak prior.** α = n_0 · p_0 and β = n_0 · (1 − p_0) with n_0 = 2 [assumption]. The prior is worth only two virtual attempts, so a few real outcomes outweigh it.
 3. **Independent review.** For key nodes, or before spending a lot on one, a subagent that has not seen the reasoning gets only the statement, is asked to find a gap or a counterexample, and states its own confidences (`pg elicit --critic`). The two are averaged on the logit scale. This costs quota, so it is only suggested for key nodes.
 4. **Measure the signal before trusting it.** After about 30 outcomes, `pg calib` reports the AUC of the confidences. Below 0.6 they carry almost no ranking information [assumed threshold].
@@ -65,6 +65,27 @@ There is evidence that models overstate their own success rates, while their ran
 ### 2.4 Unit of cost
 
 A **standard attempt** is one focused proof attempt with a fixed limit, by default about 40 tool calls or 20 minutes [assumption]. Expected costs c_v are given in this unit. Cheap actions (SEARCH, TEST, GLUE) usually cost much less than 1.
+
+### 2.5 Open problems and cited results
+
+**Items as hard as an open root are capped.** If the root is an open problem, a statement that is enough for it on its own is at least as hard. Stated confidences do not show this, and shrinkage hides it: a few leaves that only restate a conjecture, each with s_prove = 0.05, can give P(root) well above 0.5. So P(prove within the horizon) is capped at `hard_cap` = 0.01 [assumption] for
+
+- the root itself, when it is marked `--open-problem yes`;
+- leaves declared `--vs-root equivalent` or `stronger`;
+- the last missing premise of a step whose glue Lean has verified, because that premise provably implies the root. This needs no declaration. If all premises are there and only the glue is a sketch, the glue is capped;
+- any statement marked `--open-problem yes` itself, whatever the root is.
+
+**They are one chance, not several.** Statements equivalent to the root are proved or not proved together with it, and a stronger one settles it too. If each had its own independent chance, P(root) would grow with the number of restatements in the graph. So the simulation uses one random number per world for all items that would settle the root alone: the root, `equivalent`, `stronger`, and the automatically detected ones, with their EXPANDs. Together they contribute the largest of their probabilities, at most `hard_cap`. Leaves marked only `--open-problem yes` do not settle the root alone and stay independent.
+
+**Changing the cap.** `pg cap --set X --reason "..."`; `pg cap --default` goes back. The reason is stored in the graph and shown by `pg next` and on the board. A cap that was edited without a reason raises the alert `CAP`.
+
+The chance of an EXPAND on such a node has the same cap, and one attempt gets the cap divided by H. The stated confidences are kept, so lifting the mark restores the score.
+
+If the root has no mark, declaring one leaf equivalent or stronger is read as "the root is open". For a known theorem an equivalent form can be much easier, and that is often the whole proof; mark such a root `--open-problem no` and nothing is capped because of it.
+
+A route with several weaker premises is not capped, since none of them is enough alone. If P(root) still exceeds 0.2 [assumption] for an open root, the alert `OPTIMISTIC` asks you to go through the reasons.
+
+**Cited results count as given.** A `cited` node has probability 1 in the simulation and costs nothing in a plan. This is conditional on the source being right, and formalizing it is not free, so `pg next` lists the cited results the routes rest on. When only they are missing, it reports `CONDITIONAL` and recommends FORMALIZE. An `external` node keeps its confidence and is scored like an open one.
 
 ## 3. Probabilities on the graph: Monte Carlo for shared nodes
 
@@ -193,3 +214,15 @@ and P_v(H_v) replaces P_v(3) in the Monte Carlo step. The score p·I/c is unchan
 Without the second kind, "false" and "hard" can hardly be told apart in the data.
 
 **Tried and not adopted:** fail-first inside routes, shared difficulty between similar lemmas, rollouts, and a block index for routes. With biased confidences none of them gave a measurable improvement (`algorithm_exploration.md`). The largest remaining potential is in gathering information: counterexamples, refutations, independent review.
+
+## 10. Changes in version 0.3
+
+- Cap for items as hard as an open root, cited results as given, and a required reason for each confidence (section 2.5).
+- The selection rule is unchanged. Graphs without the new marks and without `library` nodes that lack a Lean name are scored exactly as in 0.2.
+- These changes come from use on a real open problem, not from a simulation. The cap of 0.01 and the alert threshold of 0.2 are assumptions; what matters is that such leaves no longer look promising.
+
+## 11. Changes in version 0.3.1
+
+- All items that would settle an open root alone share one chance (section 2.5). Before, P(root) was roughly the cap times their number.
+- `pg cap` changes the cap and requires a reason.
+- Graphs whose root is not capped are scored as in 0.3.

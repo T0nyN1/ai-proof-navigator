@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import math
 import os
@@ -22,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.1"
 SKILL_DIR = Path(__file__).resolve().parent.parent
 GLOBAL_HOME = Path(os.environ.get("PG_HOME", Path.home() / ".claude" / "ai-proof-navigator"))
 STANDARD_AXIOMS = ["propext", "Quot.sound", "Classical.choice"]
@@ -50,6 +51,8 @@ DEFAULT_CONFIG = {
     "fail_limit": 3,           # failures on a node before EXPAND/TEST is forced
     "bottleneck_I": 0.8,
     "bottleneck_P": 0.2,
+    "hard_cap": 0.01,          # [assumption] cap on P(prove within the horizon) of an item as hard as an open root
+    "optimistic_P": 0.2,       # [assumption] P(root) above this raises OPTIMISTIC when the root is an open problem
     "allowed_axioms": STANDARD_AXIOMS,
     "default_imports": ["Mathlib"],
     "build_timeout": 1800,
@@ -239,8 +242,89 @@ def sample_p(b: dict, cfg: dict, rng: random.Random) -> float:
 OPEN_STATES = {"open", "informal", "external"}
 
 
+ORIGINS = ("literature", "local", "mathlib")
+ORIGIN_WORDS = {"literature": "literature", "field": "literature", "published": "literature", "业内": "literature", "文献": "literature",
+                "local": "local", "本地": "local", "mathlib": "mathlib", "library": "mathlib", "库": "mathlib"}
+HARD_WHY = {"root": ("the root is an open problem", "根是公开难题"),
+            "open": ("it is an open problem itself", "它本身是公开难题"),
+            "equivalent": ("declared equivalent to the root", "判定为等价于根"),
+            "stronger": ("declared stronger than the root", "判定为强于根"),
+            "implies": ("with verified glue it is all that is missing for the root", "胶水已验证，只差它就能推出根")}
+
+
 def is_done(n: dict) -> bool:
-    return n["status"] in ("proved", "library")
+    """Backed by Lean: audited here, or a named library theorem the audit has not objected to."""
+    if n["status"] == "library":
+        return bool(n.get("lean_decl")) and not n.get("lib_problem")
+    return n["status"] == "proved"
+
+
+def is_cited(n: dict) -> bool:
+    """Established elsewhere (a published theorem, or a Lean proof in another project) but not audited here.
+
+    Scoring takes it as given; Final.lean never does.  `library` without a declaration is how such results were
+    entered before 0.3."""
+    return n["status"] == "cited" or (n["status"] == "library" and not n.get("lean_decl"))
+
+
+def origin_of(g: "Graph", v: str) -> str:
+    """'problem' for the root, else where the statement comes from: literature, local or mathlib."""
+    n = g.nodes[v]
+    if v == g.root:
+        return "problem"
+    if n.get("origin"):
+        return n["origin"]
+    if is_cited(n) or n["status"] == "external" or n.get("kind") in ("external", "cited"):
+        return "literature"
+    return "mathlib" if n["status"] == "library" else "local"
+
+
+def hard_items(g: "Graph") -> dict:
+    """{item: reason} for the items that are as hard as an open root, or are open problems themselves.
+
+    If the root is an open problem, whatever is alone sufficient for it is at least as hard.  This is taken from
+    `--vs-root equivalent|stronger`, and derived for the last missing premise of a step whose glue Lean has verified."""
+    out = {v: "open" for v, n in g.nodes.items() if v != g.root and n.get("open_problem")}
+    declared = {v: n["vs_root"] for v, n in g.nodes.items() if n.get("vs_root") in ("equivalent", "stronger")}
+    flag = g.nodes[g.root].get("open_problem")
+    if flag is False or (flag is None and not declared):
+        return out
+    out.update(declared)
+    out[g.root] = "root"
+    given = derived_proved(g, cited=True)["proved"]
+    stack, seen = [g.root], {g.root}
+    while stack:
+        v = stack.pop()
+        for eid, e in g.edges.items():
+            if e["head"] != v or not edge_usable(g, e):
+                continue
+            missing = [t for t in set(e["tails"]) if not given[t]]
+            if e["glue_status"] != "verified":
+                if not missing:
+                    out.setdefault(eid, "implies")  # all premises are there, so this step is the whole problem
+                continue
+            if len(missing) == 1 and missing[0] not in seen:
+                seen.add(missing[0])
+                stack.append(missing[0])
+                out.setdefault(missing[0], "implies")
+    return out
+
+
+ROOT_LEVEL = ("root", "equivalent", "stronger", "implies")  # reasons in hard_items: any one of these settles the root
+
+
+def cap_info(g: "Graph") -> dict:
+    """The cap in force and why it differs from the default, if it does."""
+    v, note = g.cfg["hard_cap"], g.d.get("hard_cap_note") or {}
+    changed = v != DEFAULT_CONFIG["hard_cap"]
+    return {"value": v, "default": DEFAULT_CONFIG["hard_cap"], "changed": changed,
+            "reason": note.get("reason", "") if changed and note.get("value") == v else ""}
+
+
+def capped(g: "Graph", iid: str, p: float, hard: dict, per_try: bool = False) -> float:
+    if iid not in hard:
+        return p
+    return min(p, g.cfg["hard_cap"] / (max(1, g.cfg["H"]) if per_try else 1))
 
 
 def edge_usable(g: Graph, e: dict) -> bool:
@@ -249,9 +333,11 @@ def edge_usable(g: Graph, e: dict) -> bool:
     return all(g.nodes[t]["status"] not in ("refuted", "archived") for t in e["tails"])
 
 
-def derived_proved(g: Graph) -> dict:
-    """Deterministic least fixpoint: which nodes are proved given current Lean status."""
-    d = {v: is_done(n) for v, n in g.nodes.items()}
+def derived_proved(g: Graph, cited: bool = False) -> dict:
+    """Deterministic least fixpoint: which nodes are proved given current Lean status.
+
+    cited=True also takes cited results as given; that is for scoring only, never for Final.lean."""
+    d = {v: is_done(n) or (cited and is_cited(n)) for v, n in g.nodes.items()}
     via = {}
     changed = True
     while changed:
@@ -280,12 +366,42 @@ def item_belief(g: Graph, iid: str) -> dict:
     return g.item(iid)["belief"]
 
 
-def expand_prior(g: Graph, v: str) -> float:
+def expand_prior(g: Graph, v: str, hard: dict | None = None) -> float:
     n = g.nodes[v]
-    return g.cfg["p_exp"] * g.cfg["delta"] ** n.get("n_expand", 0)
+    return capped(g, v, g.cfg["p_exp"] * g.cfg["delta"] ** n.get("n_expand", 0), hard_items(g) if hard is None else hard)
+
+
+def cited_support(g: Graph) -> list:
+    """Cited results that some usable route to the root rests on."""
+    seen, stack, out = {g.root}, [g.root], []
+    while stack:
+        v = stack.pop()
+        if is_cited(g.nodes[v]):
+            out.append(v)
+        for e in g.edges.values():
+            if e["head"] == v and edge_usable(g, e):
+                for t in e["tails"]:
+                    if t not in seen:
+                        seen.add(t)
+                        stack.append(t)
+    return sorted(out)
 
 
 # ---------------------------------------------------------------- Monte Carlo
+
+def _shared_bits(M: int, seed: int):
+    """Draws for items that stand or fall together: one uniform number per world, used by all of them.
+
+    P(at least one succeeds) is then the largest of their probabilities, however many there are.
+    The numbers are stratified, so that a cap of 0.001 is not lost in sampling noise."""
+    order = list(range(M))
+    random.Random(f"root-level {seed}").shuffle(order)
+
+    def bits(p: float) -> int:
+        k = round(p * M)
+        return int("".join("1" if u < k else "0" for u in order), 2)
+    return bits
+
 
 def _bern_bits(p: float, M: int, rng: random.Random) -> int:
     if p <= 0:
@@ -306,16 +422,23 @@ def mc_analysis(g: Graph, with_expand: bool, seed: int = 0, importance: bool = T
     rng = random.Random(seed)
     base, glue = {}, {}
     open_items = []
+    hard = hard_items(g)
+    shared = _shared_bits(M, seed) if g.root in hard else None
+
+    def draw(iid: str, p: float) -> int:
+        # all items that settle an open root are one chance, not several: see references/scoring.md, section 2.5
+        return shared(p) if shared and hard.get(iid) in ROOT_LEVEL else _bern_bits(p, M, rng)
+
     for v, n in g.nodes.items():
         st = n["status"]
-        if st in ("proved", "library"):
+        if is_done(n) or is_cited(n):
             base[v] = ALL
-        elif st in ("refuted", "archived"):
+        elif st in ("refuted", "archived", "library"):
             base[v] = 0
         else:
-            bits = _bern_bits(p_horizon(n["belief"], g.cfg, (H_of or {}).get(v)), M, rng)
+            bits = draw(v, capped(g, v, p_horizon(n["belief"], g.cfg, (H_of or {}).get(v)), hard))
             if with_expand:
-                bits |= _bern_bits(expand_prior(g, v), M, rng)
+                bits |= draw(v, expand_prior(g, v, hard))
             base[v] = bits
             open_items.append(v)
     for eid, e in g.edges.items():
@@ -324,7 +447,7 @@ def mc_analysis(g: Graph, with_expand: bool, seed: int = 0, importance: bool = T
         elif e["glue_status"] == "verified":
             glue[eid] = ALL
         else:
-            glue[eid] = _bern_bits(p_horizon(e["belief"], g.cfg), M, rng)
+            glue[eid] = draw(eid, capped(g, eid, p_horizon(e["belief"], g.cfg), hard))
             open_items.append(eid)
     edges = [(e["head"], e["tails"], eid) for eid, e in g.edges.items() if glue[eid]]
 
@@ -411,7 +534,7 @@ def enumerate_plans(g: Graph, pv: dict, cv: dict, K: int, use_expand: bool = Tru
 
     A plan is a frozenset of items: node ids (ATTEMPT/FORMALIZE), sketch edge ids
     (GLUE), and 'X:<node>' phantom items (EXPAND)."""
-    dp = derived_proved(g)["proved"]
+    dp = derived_proved(g, cited=True)["proved"]
     memo: dict = {}
 
     def best(v: str, stack: frozenset):
@@ -450,17 +573,18 @@ def enumerate_plans(g: Graph, pv: dict, cv: dict, K: int, use_expand: bool = Tru
 
 def item_probs(g: Graph, rng: random.Random | None):
     pv, cv = {}, {}
+    hard = hard_items(g)
     for v, n in g.nodes.items():
         if n["status"] in OPEN_STATES:
-            pv[v] = sample_p(n["belief"], g.cfg, rng) if rng else p_attempt(n["belief"], g.cfg)
+            pv[v] = capped(g, v, sample_p(n["belief"], g.cfg, rng) if rng else p_attempt(n["belief"], g.cfg), hard, True)
             cv[v] = item_cost(g, v)
             x = f"X:{v}"
-            pe = expand_prior(g, v)
+            pe = expand_prior(g, v, hard)
             pv[x] = (rng.betavariate(4 * pe, 4 * (1 - pe)) if rng and 0 < pe < 1 else pe)
             cv[x] = item_cost(g, x)
     for eid, e in g.edges.items():
         if e["glue_status"] == "sketch":
-            pv[eid] = sample_p(e["belief"], g.cfg, rng) if rng else p_attempt(e["belief"], g.cfg)
+            pv[eid] = capped(g, eid, sample_p(e["belief"], g.cfg, rng) if rng else p_attempt(e["belief"], g.cfg), hard, True)
             cv[eid] = item_cost(g, eid)
     return pv, cv
 
@@ -498,9 +622,36 @@ CHEAP_WHY_ZH = {"GLUE": "新的草图推导：先验证胶水定理", "SEARCH": 
                 "TEST": "可测试但还没测过：先找小反例"}
 
 
-def alerts(g: Graph, imp: dict) -> list:
+def id_list(ids: list, k: int = 6) -> str:
+    return ",".join(ids[:k]) + (f",…(+{len(ids) - k})" if len(ids) > k else "")
+
+
+def alerts(g: Graph, imp: dict, active: set = frozenset(), p_root: float | None = None) -> list:
     """[(English, Chinese)]"""
-    out = []
+    out = list(behind_alerts(g))
+    hard = hard_items(g)
+    root_hard = g.root in hard
+    cap = cap_info(g)
+    if hard and cap["changed"] and not cap["reason"]:
+        out.append((f"CAP {cap['value']:g}: hard_cap was changed from {cap['default']:g} without a reason; run `pg cap --set {cap['value']:g} --reason ...`",
+                    f"CAP {cap['value']:g}：hard_cap 从默认的 {cap['default']:g} 改过，但没写理由；用 `pg cap --set {cap['value']:g} --reason ...` 补上"))
+    leaves = sorted(v for v in active if v in g.nodes and v != g.root and g.nodes[v]["status"] in OPEN_STATES)
+    bare = [v for v in leaves if not g.nodes[v]["belief"].get("reason")]
+    if bare:
+        out.append((f"NO-REASON {id_list(bare)}: confidence stated without a reason; run `pg elicit <id> --reason ...`",
+                    f"NO-REASON {id_list(bare)}：置信度没写理由；用 `pg elicit <id> --reason ...` 补上"))
+    unjudged = [v for v in leaves if root_hard and v not in hard and not g.nodes[v].get("vs_root")]
+    if unjudged:
+        out.append((f"UNJUDGED {id_list(unjudged)}: the root is an open problem; say whether each is weaker than, equivalent to "
+                    "or stronger than it (`pg set <id> --vs-root ...`)",
+                    f"UNJUDGED {id_list(unjudged)}：根是公开难题；请判定每一条弱于、等价于还是强于根（`pg set <id> --vs-root ...`）"))
+    if root_hard and p_root is not None and p_root > g.cfg["optimistic_P"]:
+        out.append((f"OPTIMISTIC {g.root}: P(root) {p_root:.2f} for an open problem; some leaf must be rated too high, check their reasons",
+                    f"OPTIMISTIC {g.root}：公开难题的 P(根) 却有 {p_root:.2f}；一定有叶子估得太高，逐条核对理由"))
+    for v, n in g.nodes.items():
+        if n["status"] == "library" and n.get("lib_problem"):
+            out.append((f"LIBRARY {v}: not usable as a library theorem ({n['lib_problem']})",
+                        f"LIBRARY {v}：不能当库定理用（{n['lib_problem']}）"))
     for i, it in [*g.nodes.items(), *g.edges.items()]:
         if it.get("status") in ("refuted", "archived"):
             continue
@@ -512,7 +663,7 @@ def alerts(g: Graph, imp: dict) -> list:
         if n["status"] not in OPEN_STATES:
             continue
         b = n["belief"]
-        ph = p_horizon(b, g.cfg)
+        ph = capped(g, v, p_horizon(b, g.cfg), hard)
         if imp.get(v, 0) >= g.cfg["bottleneck_I"] and ph < g.cfg["bottleneck_P"]:
             out.append((f"BOTTLENECK {v}: importance {imp[v]:.2f} but P(prove within H) {ph:.2f}; EXPAND around it",
                         f"BOTTLENECK {v}：重要度 {imp[v]:.2f}，但 P(视野内证出) 只有 {ph:.2f}；用 EXPAND 找绕开它的路线"))
@@ -526,11 +677,44 @@ def alerts(g: Graph, imp: dict) -> list:
     return out
 
 
+def conditional_result(g: Graph, dc: dict, remaining: float | None) -> dict:
+    """The root follows once the cited results are accepted: what is left is to formalize them."""
+    need, stack, seen = [], [g.root], set()
+    while stack:
+        v = stack.pop()
+        if v in seen:
+            continue
+        seen.add(v)
+        if is_done(g.nodes[v]):
+            continue
+        if is_cited(g.nodes[v]):
+            need.append(v)
+        else:
+            stack += g.edges[dc["via"][v]]["tails"]
+    need.sort(key=lambda v: g.nodes[v].get("cost", 1.0))
+    al = alerts(g, {})
+    al.insert(0, (f"CONDITIONAL {id_list(need)}: the root follows from verified items plus these cited results; it is not proved "
+                  "until they are formalized and audited",
+                  f"CONDITIONAL {id_list(need)}：根可由已验证的部分加上这些引用结果推出；它们形式化并通过审计之前，不算证出"))
+    return {"done": False, "conditional": need, "cited": need, "p_root_graph": 1.0, "p_root_with_expand": 1.0,
+            "budget": budget_state(g, remaining), "horizons": None, "cheap": [],
+            "picks": [{"action": "FORMALIZE", "target": v, "plan": [v], "note": "cited result: port or prove it in Lean"} for v in need],
+            "routes": [], "key_nodes": [], "alerts": [en for en, _ in al], "alerts_zh": [cn for _, cn in al]}
+
+
 def recommend(g: Graph, batch: int = 1, seed: int | None = None, policy: str = "mc",
               remaining: float | None = None) -> dict:
     dp = derived_proved(g)
     if dp["proved"][g.root]:
-        return {"done": True, "message": "root is derivable from Lean-verified items; run `pg audit` to assemble Final.lean"}
+        fin = g.d.get("final") or {}
+        if fin.get("ok") and all(dp["proved"].get(v) for v in fin.get("nodes", [])):
+            return {"done": True, "final": True,
+                    "message": f"PROVED: {fin['decl']} was assembled and passed the audit ({fin['at']}); nothing left to do for the root"}
+        return {"done": True, "final": False,
+                "message": "root is derivable from Lean-verified items; run `pg audit` to assemble Final.lean"}
+    dc = derived_proved(g, cited=True)
+    if dc["proved"][g.root]:
+        return conditional_result(g, dc, remaining)
     rng = random.Random(seed)
     K = int(g.cfg["plans_k"])
     pv0, cv0 = item_probs(g, None)
@@ -551,7 +735,7 @@ def recommend(g: Graph, batch: int = 1, seed: int | None = None, policy: str = "
         for iid in active:
             if iid.startswith("X:"):
                 v = iid[2:]
-                scores[iid] = expand_prior(g, v) * imp_x.get(v, 0) / item_cost(g, iid)
+                scores[iid] = pv0[iid] * imp_x.get(v, 0) / item_cost(g, iid)
             else:
                 scores[iid] = pv0[iid] * imp.get(iid, 0) / cv0[iid]
         ranked = [i for i in sorted(scores, key=lambda i: -scores[i]) if scores[i] > 0]
@@ -589,13 +773,13 @@ def recommend(g: Graph, batch: int = 1, seed: int | None = None, policy: str = "
     for pl in mean_plans[:5]:
         rho, P, EC, order = plan_index(pl, pv0, cv0)
         routes.append({"plan": order, "P": round(P, 4), "EC": round(EC, 3), "rho": round(rho, 4)})
-    al = alerts(g, imp)
+    al = alerts(g, imp, active, mc["p_root"])
     if bud["remaining"] is not None and bud["remaining"] <= 0:
         al.insert(0, (f"BUDGET {bud['spent']} of {bud['budget']} standard attempts spent; report to the user and ask "
                       "whether to extend (`pg budget --set N`) before continuing",
                       f"BUDGET 预算 {bud['budget']} 次标准尝试已用 {bud['spent']}；先向用户汇报，问是否追加（`pg budget --set N`）"))
     return {"done": False, "p_root_graph": mc["p_root"], "p_root_with_expand": mcx["p_root"],
-            "budget": bud, "horizons": H_of,
+            "budget": bud, "horizons": H_of, "cited": cited_support(g),
             "cheap": cheap_actions(g, active, imp), "picks": picks, "routes": routes,
             "key_nodes": sorted(imp.items(), key=lambda kv: -kv[1])[:8],
             "alerts": [en for en, _ in al], "alerts_zh": [cn for _, cn in al]}
@@ -730,6 +914,8 @@ def cmd_init(a):
     g.d["config"] = {**DEFAULT_CONFIG, **cfg}
     node = make_node(g, "N0", "target", a.root_decl, a.root_module, a.informal, a.s_true, a.s_prove, a.cost, a.tags, "root")
     node["frozen"] = True
+    if a.open_problem:
+        node["open_problem"] = a.open_problem == "yes"
     g.nodes["N0"] = node
     g.d["config"] = cfg  # persist only overrides
     g.save()
@@ -766,13 +952,29 @@ def cmd_add_node(a):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(lean_header(g, (a.imports or "").split(",")) +
                         f"\n/-- {a.informal or ''} -/\ntheorem {decl} :\n    {a.stmt} := by\n  sorry\n", encoding="utf-8")
-    if a.kind == "external":
-        status = "external"
-    elif a.kind == "library":
-        status = "library"
-    node = make_node(g, nid, a.kind, decl, module, a.informal, a.s_true, a.s_prove, a.cost, a.tags,
-                     a.provenance, status)
+    kind = a.kind
+    if kind == "library" and not decl:
+        if not a.provenance:
+            die("a library node needs --decl <Lean name>; for a published result without one use --kind cited --source \"<reference>\"")
+        print("note: no Lean declaration given, so this is stored as a cited result (--kind cited)")
+        kind = "cited"
+    if kind == "cited" and not a.provenance.strip():
+        die("a cited result needs --source: where it is proved (paper, theorem number, link, or the Lean project)")
+    if kind in ("external", "library", "cited"):
+        status = kind
+    elif a.s_true is None or a.s_prove is None:
+        die("--s-true and --s-prove are required for a statement that still has to be proved")
+    node = make_node(g, nid, kind, decl, module, a.informal, 0.95 if a.s_true is None else a.s_true,
+                     0.3 if a.s_prove is None else a.s_prove, a.cost, a.tags, a.provenance, status)
     node["testable"] = bool(a.testable)
+    if a.origin:
+        node["origin"] = a.origin
+    if a.vs_root:
+        node["vs_root"] = a.vs_root
+    if a.open_problem:
+        node["open_problem"] = a.open_problem == "yes"
+    if a.reason.strip():
+        node["belief"]["reason"] = a.reason.strip()
     g.nodes[nid] = node
     g.save()
     msg = f"added {nid} ({node['status']})"
@@ -784,7 +986,22 @@ def cmd_add_node(a):
                 msg += "\nWARNING: stub does not type-check yet:\n" + r[1][-1500:]
             else:
                 msg += "; type-checks"
+    if status is None and not a.reason.strip():
+        msg += "\nno --reason given: state why with `pg elicit " + nid + " --reason ...` before relying on the score"
+    msg += cap_note(g, nid)
     print(msg)
+
+
+def cap_note(g: Graph, iid: str) -> str:
+    """Tell the user when a probability was capped, and how to undo a wrong classification."""
+    why = hard_items(g).get(iid)
+    if not why:
+        return ""
+    msg = f"\ncapped at {g.cfg['hard_cap']} within the horizon: {HARD_WHY[why][0]}"
+    if why != "open" and g.nodes[g.root].get("open_problem") is None:
+        msg += (f"\n{g.root} is taken to be an open problem. If it is a known theorem, where an equivalent form can be much easier, "
+                f"run `pg set {g.root} --open-problem no`")
+    return msg
 
 
 def cmd_add_edge(a):
@@ -828,6 +1045,10 @@ def cmd_set(a):
     if a.status:
         if a.status in ("proved",) and a.id in g.nodes:
             die("status 'proved' is only set by `pg audit`")
+        if a.status == "cited" and not (a.source or it.get("provenance", "")).strip():
+            die("a cited result needs --source: where it is proved (paper, theorem number, link, or the Lean project)")
+        if a.status == "library" and not (a.decl or it.get("lean_decl")):
+            die("status 'library' needs --decl <Lean name>; for a published result without one use --status cited --source ...")
         if a.status == "refuted" and it.get("status") != "refuted" and "belief" in it:
             write_truth_event(g, a.id, "refuted")
         it["status"] = a.status
@@ -841,8 +1062,17 @@ def cmd_set(a):
         it["informal"] = a.informal
     if a.tags:
         it["tags"] = [t for t in a.tags.split(",") if t]
+    if a.source:
+        it["provenance"] = a.source
+    if a.origin and a.id in g.nodes:
+        it["origin"] = a.origin
+    if a.vs_root and a.id in g.nodes:
+        it["vs_root"] = a.vs_root
+    if a.open_problem and a.id in g.nodes:
+        it["open_problem"] = a.open_problem == "yes"
     if a.decl:
         it["lean_decl"] = a.decl
+        it.pop("lib_problem", None)
     if a.module:
         it["lean_module"] = a.module
     if a.glue_status and a.id in g.edges:
@@ -850,15 +1080,18 @@ def cmd_set(a):
             die("glue 'verified' is only set by `pg audit`")
         it["glue_status"] = a.glue_status
     g.save()
-    print(f"updated {a.id}")
+    print(f"updated {a.id}" + (cap_note(g, a.id) if a.vs_root or a.open_problem else ""))
 
 
 def cmd_elicit(a):
     g = Graph.find()
     it = g.item(a.id)
     b = it["belief"]
+    if not a.reason.strip():
+        die("--reason must say why: what makes the statement plausible, and what makes it provable in one attempt")
     if a.critic:
-        b.setdefault("critic", []).append({"s_true": snap_bin(a.s_true), "s_prove": snap_bin(a.s_prove), "at": now()})
+        b.setdefault("critic", []).append({"s_true": snap_bin(a.s_true), "s_prove": snap_bin(a.s_prove), "at": now(),
+                                           "reason": a.reason.strip()})
         st = sigmoid((logit(b["s_true"]) + logit(snap_bin(a.s_true))) / 2)
         sp = sigmoid((logit(b["s_prove"]) + logit(snap_bin(a.s_prove))) / 2)
     else:
@@ -867,11 +1100,26 @@ def cmd_elicit(a):
     nb.update({"k": b["k"], "tests": b.get("tests", 0), "critic": b.get("critic", [])})
     if a.critic:
         nb["s_true"], nb["s_prove"] = b["s_true"], b["s_prove"]
+        if b.get("reason"):
+            nb["reason"] = b["reason"]
+    else:
+        nb["reason"] = a.reason.strip()
     it["belief"] = nb
+    if a.vs_root and a.id in g.nodes:
+        it["vs_root"] = a.vs_root
     if a.cost is not None:
         it["cost"] = a.cost
     g.save()
-    print(f"{a.id}: P(true)={tau_post(nb, g.cfg):.2f}  P(one attempt)={p_attempt(nb, g.cfg):.2f}")
+    print(f"{a.id}: P(true)={tau_post(nb, g.cfg):.2f}  P(one attempt)={p_try(g, a.id):.3g}" + cap_note(g, a.id))
+
+
+def p_try(g: Graph, iid: str, hard: dict | None = None) -> float:
+    """P(one attempt proves the item), after the cap for items as hard as an open root."""
+    return capped(g, iid, p_attempt(g.item(iid)["belief"], g.cfg), hard_items(g) if hard is None else hard, True)
+
+
+def p_within(g: Graph, iid: str, hard: dict | None = None) -> float:
+    return capped(g, iid, p_horizon(g.item(iid)["belief"], g.cfg), hard_items(g) if hard is None else hard)
 
 
 OUTCOMES = ["proved", "partial", "stuck", "lean_error", "refuted", "suspect_false", "budget_out",
@@ -886,7 +1134,7 @@ def cmd_log(a):
     rec = {"id": aid, "date": now(), "target": a.target, "action": a.action, "outcome": a.outcome,
            "approach": a.approach or "", "differs_from": a.differs_from or "", "cost": a.cost,
            "elicited": {"s_true": b["s_true"], "s_prove": b["s_prove"]},
-           "p_attempt_before": round(p_attempt(b, g.cfg), 4), "k_before": round(b["k"], 3),
+           "p_attempt_before": round(p_try(g, a.target), 4), "k_before": round(b["k"], 3),
            "tests_before": b.get("tests", 0), "lesson": a.lesson or "",
            "stuck_goal": a.stuck_goal or ""}
     weight = min(1.0, max(0.0, a.cost / max(1e-6, it.get("cost", 1.0))))
@@ -902,7 +1150,7 @@ def cmd_log(a):
             it["fails_since_expand"] = 0
         elif out == "proved":
             rec["note"] = "candidate proof; status changes only after `pg audit`"
-        if out in ("stuck", "budget_out", "proved") and act == "ATTEMPT":
+        if out in ("stuck", "budget_out", "proved") and act == "ATTEMPT" and not b.get("unstated"):
             write_calibration(g, rec, success=(out == "proved"))
     if act == "SEARCH":
         it["searched"] = True
@@ -931,7 +1179,7 @@ def cmd_log(a):
         f"## Differs from earlier attempts\n\n{rec['differs_from']}\n\n## Stuck goal / diagnostics\n\n"
         f"```\n{rec['stuck_goal']}\n```\n\n## Lesson\n\n{rec['lesson']}\n", encoding="utf-8")
     g.save()
-    print(f"logged {aid}; {a.target}: P(true)={tau_post(b, g.cfg):.2f} P(one attempt)={p_attempt(b, g.cfg):.2f}")
+    print(f"logged {aid}; {a.target}: P(true)={tau_post(b, g.cfg):.2f} P(one attempt)={p_try(g, a.target):.3g}")
 
 
 def write_calibration(g: Graph, rec: dict, success: bool):
@@ -952,7 +1200,8 @@ def write_truth_event(g: Graph, target: str, event: str):
     it = g.item(target)
     b = it.get("belief") or {}
     row = {"type": "truth", "date": now(), "project": str(g.pgdir.parent), "target": target,
-           "decl": it.get("lean_decl"), "event": event, "s_true": b.get("s_true"), "s_prove": b.get("s_prove"),
+           "decl": it.get("lean_decl"), "event": event, "s_true": None if b.get("unstated") else b.get("s_true"),
+           "s_prove": None if b.get("unstated") else b.get("s_prove"),
            "k": round(b.get("k", 0.0), 3), "pg_version": VERSION}
     _append_calibration(g, row)
 
@@ -965,6 +1214,14 @@ def _append_calibration(g: Graph, row: dict):
                 fh.write(json.dumps(row) + "\n")
         except OSError:
             pass
+
+
+def unprove(it: dict, why: str):
+    """The audit no longer backs this node: a proved one falls back to what it was, a library one is marked unusable."""
+    if it["status"] == "proved":
+        it["status"] = "cited" if it.get("was_cited") else "open"
+    elif it["status"] == "library":
+        it["lib_problem"] = why
 
 
 def cmd_audit(a):
@@ -1004,13 +1261,15 @@ def cmd_audit(a):
             report.append(f"{iid}: BUILD FAILED ({mod})")
             if is_edge:
                 it["glue_status"] = "sketch" if it["glue_status"] == "verified" else it["glue_status"]
-            elif it["status"] == "proved":
-                it["status"] = "open"
+            else:
+                unprove(it, "its module does not build")
             continue
         it.pop("lean_error", None)
         j = info.get(decl)
         if not j or not j.get("found"):
             report.append(f"{iid}: declaration {decl} NOT FOUND")
+            if not is_edge:
+                unprove(it, f"{decl} not found")
             continue
         axs = set(j["axioms"])
         bad = sorted(axs - allowed - {"sorryAx"})
@@ -1042,15 +1301,19 @@ def cmd_audit(a):
                           ("  DRIFT" if drift else ""))
         else:
             if it["status"] == "library":
-                if taint or drift:
-                    report.append(f"{iid}: library item TAINTED/DRIFT")
+                it.pop("lib_problem", None)
+                if not clean:
+                    unprove(it, "uses sorry" if "sorryAx" in axs else it["tainted"] or "its statement changed")
+                    report.append(f"{iid}: library item rejected ({it['lib_problem']})")
                 continue
             if clean:
                 if it["status"] != "proved" and "belief" in it:
                     write_truth_event(g, iid, "proved")
+                if it["status"] == "cited":
+                    it["was_cited"] = True
                 it["status"] = "proved"
-            elif it["status"] == "proved":
-                it["status"] = "open"
+            else:
+                unprove(it, "")
             if drift and it.get("frozen"):
                 report.append(f"{iid}: ROOT STATEMENT CHANGED — fingerprint mismatch; restore it or ask the user")
             report.append(f"{iid}: {it['status']}" + ("  sorryAx" if "sorryAx" in axs else "") +
@@ -1120,7 +1383,14 @@ def final_assemble(g: Graph, dp: dict):
 
 def cmd_import(a):
     g = Graph.find()
-    mods = [m for m in a.modules.split(",") if m]
+    if bool(a.modules) == bool(a.list):
+        die("give either --modules (Lean modules of this project) or --list (a Markdown or JSON list of results)")
+    if a.list:
+        return import_list(g, a)
+    import_modules(g, [m for m in a.modules.split(",") if m])
+
+
+def import_modules(g: Graph, mods: list):
     out = lean_eval(g, mods, "#pg_scan " + " ".join(mods))
     existing = {n.get("lean_decl") for n in g.nodes.values()}
     allowed = set(g.cfg["allowed_axioms"])
@@ -1139,16 +1409,326 @@ def cmd_import(a):
         node["status"] = "proved" if clean else "open"
         node["hash"], node["lean_type"] = j["hash"], j["type"]
         node["searched"] = True
+        node["belief"]["unstated"] = True
         if axs - allowed - {"sorryAx"}:
             node["tainted"] = "non-standard axioms: " + ", ".join(sorted(axs - allowed - {"sorryAx"}))
         g.nodes[nid] = node
         k += 1
+    for m in mods:
+        g.d.setdefault("module_imports", {})[m] = file_digest(g.module_path(m))
     g.save()
     print(f"imported {k} theorems from {', '.join(mods)} (proved ones are usable facts; open ones are candidate nodes)")
 
 
+# ---------------------------------------------------------------- lists of results (theorem libraries)
+
+LIST_STATUS = ("cited", "external", "informal", "open", "library", "refuted", "archived")
+FIELD_ALIASES = {
+    "statement": ("statement", "description", "陈述", "命题", "说明"),
+    "source": ("source", "citation", "reference", "来源", "引用", "出处"),
+    "status": ("status", "状态"), "level": ("level", "grade", "等级", "库等级"), "origin": ("origin", "来源类别"),
+    "decl": ("lean", "decl", "lean name", "lean 全名"), "module": ("module", "模块"), "tags": ("tags", "标签")}
+ALIAS = {w: k for k, ws in FIELD_ALIASES.items() for w in ws}
+ID_PATTERN = r"[A-Za-z]\w*(?:-\w+)*-\d+\w*"
+MD_FIELD = re.compile(r"^-\s+(?:\*\*)?([^：:*`\n]{1,30}?)(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$")
+
+
+def file_digest(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()[:16] if p.is_file() else ""
+
+
+def plain(t: str) -> str:
+    return re.sub(r"\*\*|~~", "", t).strip()
+
+
+def md_entries(text: str, idre: re.Pattern) -> list:
+    """Entries of a Markdown list of results.
+
+    A heading `### <ID> title` followed by `- field: value` bullets, or a table row whose first cell is an ID.
+    Lines under a bullet belong to it; bullets before any heading, and headings without an ID, are ignored."""
+    out, cur, header = [], None, None
+    lines = text.splitlines()
+    fence = False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        if not fence and re.match(r"^#{1,6}\s", line):
+            header, cur = None, None
+            m = re.match(rf"^#+\s+(?:~~|\*\*)?({idre.pattern})(?![\w-])[\s:：.*]*(.*)$", line)
+            if m:
+                cur = {"id": m.group(1), "title": plain(m.group(2)), "fields": []}
+                out.append(cur)
+            continue
+        if not fence and line.startswith("|"):
+            cells = [plain(c.replace("\\|", "|")) for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+            if i + 1 < len(lines) and re.match(r"^\|\s*:?-{3,}", lines[i + 1]):
+                header = cells
+            elif header and idre.fullmatch(cells[0]):
+                fs = [[h, c] for h, c in zip(header[1:], cells[1:]) if c]
+                out.append({"id": cells[0], "title": "", "fields": fs, "row": True})
+            continue
+        header = None
+        if cur is None:
+            continue
+        m = None if fence else MD_FIELD.match(line)
+        if m:
+            cur["fields"].append([plain(m.group(1)), plain(m.group(2))])
+        elif line.strip() and cur["fields"]:
+            cur["fields"][-1][1] = (cur["fields"][-1][1] + "\n" + plain(line.strip())).strip()
+        elif line.strip():
+            cur["fields"].append(["statement", plain(line.strip())])
+    return out
+
+
+def level_status(level: str, levels: dict) -> str:
+    """The status of the longest mapped prefix of a level such as 'K' or 'strong (read in full)'."""
+    hit = max((k for k in levels if level.startswith(k)), key=len, default=None)
+    return levels[hit] if hit is not None else ""
+
+
+def read_list(g: Graph, spec: dict):
+    """Parse a registered list. Returns ({id: entry}, [warnings])."""
+    root = (g.pgdir / spec["path"]).resolve()
+    files = [root] if root.is_file() else sorted(p for p in root.glob("*") if p.suffix.lower() in (".md", ".json")) if root.is_dir() else []
+    if not files:
+        return None, [f"{spec['path']} not found"]
+    idre = re.compile(spec.get("id_pattern") or ID_PATTERN)
+    only = re.compile(spec["only"]) if spec.get("only") else None
+    raw, warn = {}, []
+    for f in files:
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if f.suffix.lower() == ".json":
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError as ex:
+                warn.append(f"{f.name}: not valid JSON ({ex})")
+                continue
+            data = data if isinstance(data, list) else data.get("entries", [])
+            raws = []
+            for d in data:
+                if not isinstance(d, dict) or not d.get("id"):
+                    warn.append(f"{f.name}: an entry without an id was skipped")
+                    continue
+                raws.append({"id": str(d["id"]), "title": str(d.get("title") or d.get("label") or ""),
+                             "fields": [[k, ", ".join(map(str, v)) if isinstance(v, list) else str(v)] for k, v in d.items()
+                                        if k not in ("id", "title", "label") and v not in (None, "", [])]})
+        else:
+            raws = md_entries(text, idre)
+        for r in raws:
+            if only and not only.search(r["id"]):
+                continue
+            if re.search(r"[\s,]", r["id"]):
+                warn.append(f"{f.name}: id {r['id']!r} contains a space or comma and was skipped")
+                continue
+            if r["id"] in raw and not raw[r["id"]][0].get("row"):
+                if not r.get("row"):  # a table that sums up entries given in full elsewhere is normal
+                    warn.append(f"{r['id']} appears twice; the first one is used")
+                continue
+            if r["id"] not in raw or not r.get("row"):
+                raw[r["id"]] = (r, f.name)
+    entries = {i: normalize_entry(r, spec, fn, warn) for i, (r, fn) in raw.items()}
+    return entries, warn
+
+
+def normalize_entry(r: dict, spec: dict, fname: str, warn: list) -> dict:
+    got, extra = {}, []
+    for k, v in r["fields"]:
+        key = ALIAS.get(k.lower())
+        if key and key not in got:
+            got[key] = v
+        else:
+            extra.append([k, v])
+    status = got.get("status", "").strip().lower()
+    if status and status not in LIST_STATUS:
+        warn.append(f"{r['id']}: status {status!r} is not one a list can set; " +
+                    ("only `pg audit` makes a node proved" if status == "proved" else "see --levels"))
+        status = ""
+    level = got.get("level", "")
+    status = status or level_status(level, spec.get("levels") or {}) or "informal"
+    origin = ORIGIN_WORDS.get(got.get("origin", "").strip().lower()) or spec.get("origin") or "local"
+    decl = got.get("decl", "")
+    m = re.search(r"`([^`]+)`", decl)
+    decl = m.group(1) if m else (re.split(r"[\s（(,，;；]", decl.strip())[0] if decl.strip() else "")
+    if decl and status not in ("open", "library"):  # a name in another project is information, not something to audit here
+        extra.insert(0, ["Lean", got["decl"]])
+        decl = ""
+    if status == "library" and not decl:
+        status = "cited"
+    if status == "open" and not decl:
+        status = "informal"
+    e = {"id": r["id"], "title": r["title"] or (got.get("statement") or r["id"]).split("\n")[0][:90],
+         "informal": got.get("statement", "") or r["title"], "status": status, "origin": origin,
+         "source": got.get("source") or f"{fname}: {r['id']}", "decl": decl, "module": got.get("module", ""),
+         "level": re.split(r"[\s（(;；。，,：:]", level.strip())[0][:8] if level.strip() else "",
+         "tags": [t for t in re.split(r"[,，、]\s*", got.get("tags", "")) if t], "fields": extra}
+    e["digest"] = hashlib.sha256(json.dumps(e, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+    return e
+
+
+def list_changes(g: Graph, spec: dict):
+    """(new ids, changed ids, vanished ids, entries, warnings) of a registered list against the graph."""
+    entries, warn = read_list(g, spec)
+    if entries is None:
+        return [], [], [], {}, warn
+    mine = {v: n["list"] for v, n in g.nodes.items() if n.get("list", {}).get("path") == spec["path"]}
+    new = [i for i in entries if i not in g.nodes or (i not in mine and not g.nodes[i].get("list"))]
+    changed = [i for i in entries if i in mine and mine[i]["digest"] != entries[i]["digest"]]
+    return new, changed, [i for i in mine if i not in entries], entries, warn
+
+
+def behind_alerts(g: Graph) -> list:
+    """The graph is behind a registered list or an imported Lean module."""
+    out = []
+    for spec in g.d.get("lists", []):
+        new, changed, gone, entries, warn = list_changes(g, spec)
+        name = spec["path"].replace("../", "")
+        if not entries:
+            out.append((f"BEHIND {name}: {warn[0] if warn else 'no entries found'}", f"BEHIND {name}：读不到清单（{warn[0] if warn else '没有条目'}）"))
+        elif new or changed or gone:
+            en = [f"{len(x)} {w} ({id_list(x, 4)})" for x, w in ((new, "new"), (changed, "changed"), (gone, "no longer listed")) if x]
+            cn = [f"{w} {len(x)} 条（{id_list(x, 4)}）" for x, w in ((new, "新增"), (changed, "改动"), (gone, "已不在清单里")) if x]
+            out.append((f"BEHIND {name}: " + ", ".join(en) + "; run `pg sync` before choosing a route",
+                        f"BEHIND {name}：图落后于库，" + "、".join(cn) + "；先运行 `pg sync` 再选路线"))
+    mods = [m for m, h in g.d.get("module_imports", {}).items() if file_digest(g.module_path(m)) != h]
+    if mods:
+        out.append((f"BEHIND {id_list(mods, 4)}: Lean modules changed since they were imported; run `pg sync`",
+                    f"BEHIND {id_list(mods, 4)}：这些 Lean 模块导入之后改过；运行 `pg sync`"))
+    return out
+
+
+def apply_list(g: Graph, spec: dict) -> str:
+    """Bring the graph up to date with one list. Never touches beliefs, attempts, edges or what the audit found."""
+    new, changed, gone, entries, warn = list_changes(g, spec)
+    added, updated, adopted, kept = [], [], [], []
+    for i in new + changed:
+        e = entries[i]
+        n = g.nodes.get(i)
+        rec = {"path": spec["path"], "digest": e["digest"], "status": e["status"]}
+        if n is None:
+            n = make_node(g, i, e["status"] if e["status"] in ("cited", "external", "library") else "lemma", e["decl"] or None,
+                          e["module"] or None, e["informal"], 0.7, 0.3, 1.0, ",".join(e["tags"]), e["source"], e["status"])
+            n["belief"]["unstated"] = True
+            g.nodes[i] = n
+            added.append(i)
+        elif i in new:  # entered by hand before the list was registered: fill the gaps, keep what was written
+            n["informal"] = n["informal"] or e["informal"]
+            n["provenance"] = n["provenance"] or e["source"]
+            adopted.append(i)
+            if n["status"] != e["status"]:
+                kept.append(f"{i} ({n['status']}, list says {e['status']})")
+        else:
+            n["informal"], n["provenance"] = e["informal"], e["source"]
+            n["tags"] = e["tags"] or n["tags"]
+            updated.append(i)
+            if n["status"] == n["list"]["status"]:
+                n["status"] = e["status"]
+            elif n["status"] != e["status"]:
+                kept.append(f"{i} ({n['status']}, list says {e['status']})")
+        n["origin"] = n.get("origin") if i in adopted and n.get("origin") else e["origin"]
+        n["board"] = {**n.get("board", {}), "label": e["title"], "level": e["level"], "fields": e["fields"]}
+        n["list"] = rec
+    lines = [f"{spec['path']}: {len(entries)} entries; {len(added)} added, {len(updated)} updated, {len(adopted)} already in the graph and now linked"]
+    if kept:
+        lines.append(f"  status kept as set in the graph: {', '.join(kept[:8])}" + (f" and {len(kept) - 8} more" if len(kept) > 8 else ""))
+    if gone:
+        lines.append(f"  no longer in the list, left in the graph: {id_list(gone)}")
+    lines += [f"  warning: {w}" for w in warn[:8]] + ([f"  ... {len(warn) - 8} more warnings"] if len(warn) > 8 else [])
+    return "\n".join(lines)
+
+
+def import_list(g: Graph, a):
+    levels = {}
+    for part in [x for x in (a.levels or "").split(",") if x]:
+        k, _, v = part.rpartition("=")
+        if not k or v not in LIST_STATUS:
+            die(f"--levels takes <level>=<status> pairs with a status from {', '.join(LIST_STATUS)}; got {part!r}")
+        levels[k.strip()] = v
+    for rx in (a.only, a.id_pattern):
+        try:
+            re.compile(rx or "")
+        except re.error as ex:
+            die(f"bad pattern {rx!r}: {ex}")
+    spec = {"path": os.path.relpath(Path(a.list).resolve(), g.pgdir), "origin": a.origin or "local", "levels": levels,
+            "only": a.only, "id_pattern": a.id_pattern}
+    entries, warn = read_list(g, spec)
+    if not entries:
+        die(f"no entries found in {a.list}" + (f": {warn[0]}" if warn else "") + ". Each needs a heading `### <ID> title` or a table row "
+            "starting with an ID such as LEM-012 (see --id-pattern)")
+    if a.dry_run:
+        cnt = {}
+        for e in entries.values():
+            cnt[(e["origin"], e["status"])] = cnt.get((e["origin"], e["status"]), 0) + 1
+        print(f"{len(entries)} entries: " + ", ".join(f"{o} {st} {k}" for (o, st), k in sorted(cnt.items())))
+        for e in list(entries.values())[:12]:
+            print(f"  {e['id']:14s} {e['status']:9s} {e['level']:8s} {e['title'][:70]}")
+        print("\n".join(f"  warning: {w}" for w in warn[:20]))
+        print("dry run: nothing was written")
+        return
+    g.d["lists"] = [x for x in g.d.get("lists", []) if x["path"] != spec["path"]] + [spec]
+    print(apply_list(g, spec))
+    g.save()
+
+
+def cmd_sync(a):
+    g = Graph.find()
+    lists, mods = g.d.get("lists", []), g.d.get("module_imports", {})
+    if not lists and not mods:
+        print("nothing registered; use `pg import --list <file or folder>` or `pg import --modules A,B` first")
+        return
+    for spec in lists:
+        print(apply_list(g, spec))
+    g.save()
+    stale = [m for m, h in mods.items() if file_digest(g.module_path(m)) != h]
+    if stale:
+        if not shutil.which("lake"):
+            die("`lake` not found on PATH; Lean modules were not re-imported")
+        bad = [m for m, r in lake_build(g, stale).items() if not r[0]]
+        if bad:
+            print(f"not re-imported because they do not build: {', '.join(bad)}")
+        if [m for m in stale if m not in bad]:
+            import_modules(g, [m for m in stale if m not in bad])
+
+
+def cmd_migrate(a):
+    """Bring a graph made before 0.3 up to date: origins and cited results."""
+    g = Graph.find()
+    log = []
+    for v, n in g.nodes.items():
+        words = [t for t in n.get("tags", []) if t.lower() in ORIGIN_WORDS]
+        if words and v != g.root:
+            if not n.get("origin"):
+                n["origin"] = ORIGIN_WORDS[words[0].lower()]
+            n["tags"] = [t for t in n["tags"] if t not in words]
+            log.append(f"{v}: origin {n['origin']} (from tag {words[0]})")
+        m = re.match(r"^\s*(业内|文献|本地|literature|published|local)\s*[：:]\s*", n.get("provenance", ""), re.I)
+        if m:
+            n.setdefault("origin", ORIGIN_WORDS[m.group(1).lower()])
+            n["provenance"] = n["provenance"][m.end():]
+            log.append(f"{v}: source is now {n['provenance'][:60]!r}")
+        if n["status"] == "library" and not n.get("lean_decl"):
+            if n.get("provenance", "").strip():
+                n["status"] = n["kind"] = "cited"
+                log.append(f"{v}: library without a Lean name -> cited")
+            else:
+                log.append(f"{v}: LEFT AS IS, library without a Lean name and without a source; give one with "
+                           f"`pg set {v} --status cited --source ...`")
+    if g.d.get("pg_version") != VERSION:
+        log.append(f"graph version {g.d.get('pg_version', 'unknown')} -> {VERSION}")
+        g.d["pg_version"] = VERSION
+    print("\n".join(log) if log else "nothing to migrate")
+    if a.dry_run:
+        print("dry run: nothing was written")
+    elif log:
+        bak = g.path.with_suffix(".json.bak")
+        if bak.exists():  # keep the backup of an earlier migration
+            bak = g.path.with_suffix(f".json.bak-{_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}")
+        shutil.copy2(g.path, bak)
+        g.save()
+        print(f"saved; the previous graph is in {bak.name}")
+
+
 def fmt_p(x: float) -> str:
-    return f"{x:.2f}"
+    return "<0.01" if 0 < x < 0.005 else f"{x:.2f}"
 
 
 def cmd_budget(a):
@@ -1168,6 +1748,27 @@ def cmd_budget(a):
         print(f"budget: {bud['budget']}  spent: {bud['spent']}  remaining: {bud['remaining']} (standard attempts)")
 
 
+def cmd_cap(a):
+    """Show or change the cap on items as hard as an open problem; a change must say why."""
+    g = Graph.find()
+    if a.default:
+        g.cfg["hard_cap"] = DEFAULT_CONFIG["hard_cap"]
+        g.d.pop("hard_cap_note", None)
+        g.save()
+    elif a.set is not None:
+        if not 0 < a.set < 1:
+            die("the cap is a probability strictly between 0 and 1")
+        if not (a.reason or "").strip():
+            die("changing the cap changes every score of an open problem; say why with --reason")
+        g.cfg["hard_cap"] = a.set
+        g.d["hard_cap_note"] = {"value": a.set, "reason": a.reason.strip(), "at": now()}
+        g.save()
+    elif a.reason:
+        die("--reason goes with --set")
+    c = cap_info(g)
+    print(f"hard_cap {c['value']:g}" + (f" (default {c['default']:g}); reason: {c['reason'] or 'NOT GIVEN'}" if c["changed"] else " (default)"))
+
+
 def cmd_next(a):
     g = Graph.find()
     r = recommend(g, batch=a.batch, seed=a.seed, policy=a.policy, remaining=a.remaining)
@@ -1185,6 +1786,12 @@ def cmd_next(a):
         print(f"budget: {bud['spent']} spent, {bud['remaining']} remaining (standard attempts); horizons are budget-aware")
     else:
         print(f"budget: not set ({bud['spent']} spent); fixed horizon H={g.cfg['H']}. Set one with `pg budget --set N`")
+    if g.root in hard_items(g):
+        c = cap_info(g)
+        print(f"open problem: everything that would settle the root alone counts as one chance, capped at {c['value']:g}"
+              + (f" (default {c['default']:g}; {c['reason'] or 'no reason given'})" if c["changed"] else ""))
+    if r.get("cited") and not r.get("conditional"):
+        print(f"taken as given, not audited: {id_list(r['cited'])}; the final theorem needs them in Lean")
     if r["alerts"]:
         print("\nALERTS:")
         for x in r["alerts"]:
@@ -1199,7 +1806,8 @@ def cmd_next(a):
         desc = g.nodes[tgt]["informal"] if tgt in g.nodes else g.edges[tgt]["informal"]
         extra = {k: p[k] for k in ("score", "p_attempt", "importance", "plan_P_sampled", "plan_EC_sampled", "note") if k in p}
         print(f"  {p['action']:9s} {tgt:6s} route {p['plan']}  {extra}  {desc[:70]}")
-    print("\nTop routes (posterior means):")
+    if r["routes"]:
+        print("\nTop routes (posterior means):")
     for rt in r["routes"]:
         print(f"  P={rt['P']:.3f} E[C]={rt['EC']:.2f} rho={rt['rho']:.3f}  {rt['plan']}")
     if r["key_nodes"]:
@@ -1213,7 +1821,7 @@ def cmd_score(a):
     g.d["last_score"] = {"at": now(), "p_root_graph": mc["p_root"], "p_root_with_expand": mcx["p_root"],
                          "importance": mc["importance"]}
     g.save()
-    print(f"P(root | graph) ≈ {mc['p_root']:.3f}; with expansion ≈ {mcx['p_root']:.3f}")
+    print(f"P(root | graph) ≈ {mc['p_root']:.3g}; with expansion ≈ {mcx['p_root']:.3g}")
     for k, v in sorted(mc["importance"].items(), key=lambda kv: -kv[1])[:10]:
         print(f"  {k}: importance {v:.2f}")
 
@@ -1221,15 +1829,23 @@ def cmd_score(a):
 def cmd_status(a):
     g = Graph.find()
     print(f"root {g.root}: {g.nodes[g.root]['lean_decl']}  status {g.nodes[g.root]['status']}")
-    print(f"{'id':6s} {'status':9s} {'P(true)':>7s} {'P(1 try)':>8s} {'P(H)':>6s} {'fails':>5s}  informal")
+    print(f"{'id':6s} {'status':9s} {'origin':10s} {'P(true)':>7s} {'P(1 try)':>8s} {'P(H)':>6s} {'fails':>5s}  informal")
+    hard, used, hidden = hard_items(g), {v for e in g.edges.values() for v in [e["head"], *e["tails"]]}, 0
     for v, n in g.nodes.items():
         if n["status"] == "archived" and not a.all:
             continue
         if "imported" in n.get("tags", []) and not a.all:
             continue
+        if n.get("list") and v not in used and not n.get("attempts") and not a.all:
+            hidden += 1
+            continue
         b = n["belief"]
-        print(f"{v:6s} {n['status']:9s} {tau_post(b, g.cfg):7.2f} {p_attempt(b, g.cfg):8.2f} {p_horizon(b, g.cfg):6.2f} "
-              f"{b['k']:5.1f}  {n['informal'][:60]}")
+        ps = f"{'-':>7s} {'-':>8s} {'-':>6s} {'-':>5s}"
+        if n["status"] in OPEN_STATES:
+            ps = f"{tau_post(b, g.cfg):7.2f} {p_try(g, v, hard):8.2g} {p_within(g, v, hard):6.2g} {b['k']:5.1f}"
+        print(f"{v:6s} {n['status']:9s} {origin_of(g, v):10s} {ps}  {'[capped] ' if v in hard and n['status'] in OPEN_STATES else ''}{n['informal'][:60]}")
+    if hidden:
+        print(f"({hidden} imported results that no step uses yet are hidden; --all shows them)")
     for eid, e in g.edges.items():
         print(f"{eid:6s} {e['glue_status']:9s} {' ∧ '.join(e['tails']) or '⊤'} ⟹ {e['head']}  [{e['strategy']}] {e['informal'][:40]}")
     if g.d.get("final"):
@@ -1254,12 +1870,15 @@ def cmd_render(a):
     lines = [t(f"# Proof route map ({now()}, pg {VERSION})", f"# 证明路线图 ROUTEMAP（{now()}，pg {VERSION}）"), ""]
     root = g.nodes[g.root]
     lines += [t(f"**Root** `{root['lean_decl']}`: {root['informal']}", f"**根节点** `{root['lean_decl']}`：{root['informal']}"), ""]
-    if r.get("done"):
+    if r.get("final"):
+        lines += [t(f"**The root is proved.** `{g.d['final']['decl']}` was assembled and passed the audit ({g.d['final']['at']}).",
+                    f"**根节点已证出。** `{g.d['final']['decl']}` 已组装并通过审计（{g.d['final']['at']}）。"), ""]
+    elif r.get("done"):
         lines += [t("**The root is derivable from nodes and glue that Lean has verified.** Run `pg audit` to assemble and audit Final.lean.",
                     "**根节点已可由 Lean 验证过的节点和胶水推出。** 运行 `pg audit` 生成并审计 Final.lean。"), ""]
     else:
-        lines += [t(f"- P(prove the root on the current graph) ≈ {r['p_root_graph']:.2f}; counting future EXPAND ≈ {r['p_root_with_expand']:.2f}",
-                    f"- P(在当前图上证出根) ≈ {r['p_root_graph']:.2f}；计入将来的 EXPAND ≈ {r['p_root_with_expand']:.2f}"),
+        lines += [t(f"- P(prove the root on the current graph) ≈ {fmt_p(r['p_root_graph'])}; counting future EXPAND ≈ {fmt_p(r['p_root_with_expand'])}",
+                    f"- P(在当前图上证出根) ≈ {fmt_p(r['p_root_graph'])}；计入将来的 EXPAND ≈ {fmt_p(r['p_root_with_expand'])}"),
                   t("- Last audit: ", "- 上次审计：") + g.d.get("last_audit", {}).get("at", t("never", "从未")), ""]
         if r["alerts"]:
             lines += [t("## Alerts", "## 警报"), ""] + [f"- {x}" for x in r["alerts_zh" if zh else "alerts"]] + [""]
@@ -1277,15 +1896,17 @@ def cmd_render(a):
             if v > 0:
                 lines.append(f"- `{k}`{t(': ', '：')}{v:.2f}")
     lines += ["", t("## Graph", "## 图"), "", "```mermaid", "flowchart BT"]
-    style = {"proved": ":::ok", "library": ":::ok", "refuted": ":::bad", "external": ":::ext", "informal": ":::inf"}
-    shown = {v for v, n in g.nodes.items() if n["status"] != "archived" and "imported" not in n.get("tags", [])}
+    style = {"proved": ":::ok", "library": ":::ok", "cited": ":::cit", "refuted": ":::bad", "external": ":::ext", "informal": ":::inf"}
+    hard = hard_items(g)
+    shown = {v for v, n in g.nodes.items() if n["status"] != "archived" and "imported" not in n.get("tags", [])
+             and (not n.get("list") or n.get("attempts"))}
     for eid, e in g.edges.items():
         shown |= {e["head"], *e["tails"]}
     for v in sorted(shown):
         n = g.nodes[v]
         st = n["status"] + ("*" if dp[v] and not is_done(n) else "")
         label = (n["informal"] or n.get("lean_decl") or v)[:40].replace('"', "'")
-        lines.append(f'  {v}["{v} {st}<br/>{label}<br/>P(H)={p_horizon(n["belief"], g.cfg):.2f}"]{style.get(n["status"], "")}')
+        lines.append(f'  {v}["{v} {st}<br/>{label}{"<br/>P(H)=" + format(p_within(g, v, hard), ".2f") if n["status"] in OPEN_STATES else ""}"]{style.get(n["status"], "")}')
     for eid, e in g.edges.items():
         mark = "∧" if e["glue_status"] == "verified" else "∧?"
         if e["glue_status"] == "broken":
@@ -1295,13 +1916,25 @@ def cmd_render(a):
         for tail in e["tails"]:
             lines.append(f"  {tail} --- {eid}")
     lines += ["  classDef ok fill:#d4edda,stroke:#2e7d32", "  classDef bad fill:#f8d7da,stroke:#c62828",
-              "  classDef ext fill:#fff3cd,stroke:#b8860b", "  classDef inf fill:#eeeeee,stroke:#888", "```", ""]
+              "  classDef ext fill:#fff3cd,stroke:#b8860b", "  classDef cit fill:#d6e9f8,stroke:#2f7fb8", "  classDef inf fill:#eeeeee,stroke:#888", "```", ""]
     lines += [t("## Nodes", "## 节点"), "",
-              t("| id | status | P(true) | P(one try) | failures | statement |", "| id | 状态 | P(真) | P(一次) | 失败 | 说明 |"), "|---|---|---|---|---|---|"]
+              t("| id | status | origin | P(true) | P(one try) | failures | statement |", "| id | 状态 | 来源 | P(真) | P(一次) | 失败 | 说明 |"), "|---|---|---|---|---|---|---|"]
+    oname = {"problem": t("problem", "问题"), "literature": t("literature", "业内"), "local": t("local", "本地"), "mathlib": "Mathlib"}
     for v in sorted(shown):
         n = g.nodes[v]
         b = n["belief"]
-        lines.append(f"| {v} | {n['status']} | {tau_post(b, g.cfg):.2f} | {p_attempt(b, g.cfg):.2f} | {b['k']:.1f} | {n['informal'][:60]} |")
+        ps = f"{tau_post(b, g.cfg):.2f} | {p_try(g, v, hard):.2g}{'†' if v in hard else ''} | {b['k']:.1f}" if n["status"] in OPEN_STATES else "– | – | –"
+        text = n["informal"][:60].replace("\n", " ").replace("|", "\\|")
+        lines.append(f"| {v} | {n['status']} | {oname[origin_of(g, v)]} | {ps} | {text} |")
+    if any(v in hard and g.nodes[v]["status"] in OPEN_STATES for v in shown):
+        lines += ["", t("† capped: as hard as an open problem.", "† 已封顶：和公开难题一样难。")]
+    rest = {}
+    for v, n in g.nodes.items():
+        if v not in shown and n["status"] != "archived":
+            rest.setdefault(origin_of(g, v), []).append(v)
+    if rest:
+        lines += ["", t("## Available results not used by a step yet", "## 可用但还没有路线用到的结果"), ""]
+        lines += [f"- {oname[o]}{t(': ', '：')}{len(vs)} ({id_list(vs, 10)})" for o, vs in sorted(rest.items())]
     recent = [x for x in g.d["attempts"] if x["outcome"] not in ("proved", "found")][-12:]
     if recent:
         lines += ["", t("## Recent failures and lessons", "## 最近的失败和教训"), ""]
@@ -1323,13 +1956,14 @@ def board_payload(g: Graph, score: bool = True, seed: int = 0, lang: str = None)
     """
     bm = g.d.get("board", {})
     scored = bool(score and bm.get("scored", True))
-    dp = derived_proved(g)
+    dp, dc, hard = derived_proved(g), derived_proved(g, cited=True)["proved"], hard_items(g)
     rec, imp = None, {}
     if scored:
         rec = recommend(g, batch=3, seed=seed)
         if not rec.get("done"):
             imp = dict(mc_analysis(g, with_expand=False, seed=1)["importance"])
     groups, order = {}, []
+    used = {v for e in g.edges.values() for v in [e["head"], *e["tails"]]}
 
     def group_of(n):
         if n.get("board", {}).get("group"):
@@ -1337,7 +1971,12 @@ def board_payload(g: Graph, score: bool = True, seed: int = 0, lang: str = None)
         tags = [t for t in n.get("tags", []) if t != "imported"]
         if tags:
             return tags[0]
-        return "imported" if "imported" in n.get("tags", []) else "main"
+        if "imported" in n.get("tags", []):
+            return "imported"
+        o = origin_of(g, n["id"])
+        if o in ("literature", "mathlib"):
+            return o
+        return "local" if n.get("list") and n["id"] not in used else "main"  # keep the routes apart from the stock of results
 
     for gr in bm.get("groups", []):
         groups[gr["id"]] = {"id": gr["id"], "label": gr.get("label", gr["id"]), "order": len(order), "note": gr.get("note", "")}
@@ -1353,16 +1992,18 @@ def board_payload(g: Graph, score: bool = True, seed: int = 0, lang: str = None)
         bo = n.get("board", {})
         label = bo.get("label") or (n.get("informal") or "").split("\n")[0][:90] or (n.get("lean_decl") or v).split(".")[-1]
         belief = None
-        if b and scored:
-            belief = {"p_true": round(tau_post(b, g.cfg), 4), "p_one": round(p_attempt(b, g.cfg), 4),
-                      "p_h": round(p_horizon(b, g.cfg), 4), "fails": round(b.get("k", 0), 2),
+        if b and scored and n.get("status") in OPEN_STATES | {"refuted", "archived"}:
+            belief = {"p_true": round(tau_post(b, g.cfg), 4), "p_one": round(p_try(g, v, hard), 4),
+                      "p_h": round(p_within(g, v, hard), 4), "reason": b.get("reason", ""), "unstated": bool(b.get("unstated")),
+                      "capped": list(HARD_WHY[hard[v]]) if v in hard else None, "fails": round(b.get("k", 0), 2),
                       "tests": b.get("tests", 0), "s_true": b.get("s_true"), "s_prove": b.get("s_prove")}
         nodes.append({"id": v, "label": label, "kind": n.get("kind", "lemma"), "status": n.get("status", "open"),
                       "level": bo.get("level", ""), "group": gid, "informal": n.get("informal", ""),
                       "decl": n.get("lean_decl") or "", "module": n.get("lean_module") or "",
                       "fields": bo.get("fields", []), "belief": belief,
                       "importance": round(imp[v], 4) if v in imp else None,
-                      "derived": bool(dp["proved"].get(v)), "root": v == g.root,
+                      "origin": origin_of(g, v), "source": n.get("provenance", ""),
+                      "derived": bool(dp["proved"].get(v)), "derived_cited": bool(dc.get(v)), "root": v == g.root,
                       "attempt_ids": list(n.get("attempts", [])), "tags": n.get("tags", [])})
     edges = [{"id": eid, "head": e["head"], "tails": list(e["tails"]), "strategy": e.get("strategy", ""),
               "informal": e.get("informal", ""), "glue": e.get("glue_status", "sketch"),
@@ -1390,13 +2031,17 @@ def board_payload(g: Graph, score: bool = True, seed: int = 0, lang: str = None)
         recd = {"picks": [{"action": p["action"], "target": p["target"]} for p in rec["picks"]],
                 "alerts": rec["alerts"], "alerts_zh": rec["alerts_zh"], "routes": rec["routes"], "cheap": rec["cheap"][:8]}
     bud = budget_state(g, None)
+    if rec is None and root_done:  # unscored boards still say whether the final theorem passed
+        rec = recommend(g)
     root = g.nodes[g.root]
     return {
         "meta": {"title": bm.get("title", ""), "root_name": root.get("lean_decl") or g.root, "lang": ui_lang(g, lang),
                  "subtitle": bm.get("subtitle", root.get("informal", "")[:80]), "generated": now(),
                  "pg_version": VERSION, "root": g.root, "scored": scored and recd is not None,
+                 "final": (rec or {}).get("final"), "cap": {**cap_info(g), "root": g.root in hard} if hard else None,
                  "p_root": rec.get("p_root_graph") if recd else None,
                  "p_root_x": rec.get("p_root_with_expand") if recd else None, "root_done": root_done,
+                 "conditional": (rec or {}).get("conditional"), "lists": [Path(x["path"]).name for x in g.d.get("lists", [])],
                  "budget": bud if bud.get("budget") is not None else None,
                  "last_audit": g.d.get("last_audit", {}).get("at"), "expand_default": bm.get("expand_default", [])},
         "groups": sorted(groups.values(), key=lambda x: x["order"]),
@@ -1511,6 +2156,7 @@ def main(argv=None):
     s.add_argument("--imports", default=None, help="comma-separated default imports for generated files")
     s.add_argument("--budget", type=float, default=None, help="total budget in standard attempts")
     s.add_argument("--lang", choices=["en", "zh"], help="default language of ROUTEMAP.md and BOARD.html for this project")
+    s.add_argument("--open-problem", choices=["yes", "no"], help="is the target an unsolved problem? yes caps the root and everything as hard as it")
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_init)
 
@@ -1520,14 +2166,19 @@ def main(argv=None):
     s.add_argument("--decl", help="existing Lean declaration instead of --stmt")
     s.add_argument("--module")
     s.add_argument("--imports", default="", help="extra imports for the stub")
-    s.add_argument("--kind", default="lemma", choices=["lemma", "external", "library", "target"])
+    s.add_argument("--kind", default="lemma", choices=["lemma", "cited", "external", "library", "target"],
+                   help="cited: proved elsewhere, taken as given for scoring; external: an outside claim you do not rely on yet; library: a named Lean theorem")
     s.add_argument("--informal", default="")
-    s.add_argument("--s-true", type=float, required=True)
-    s.add_argument("--s-prove", type=float, required=True)
+    s.add_argument("--s-true", type=float)
+    s.add_argument("--s-prove", type=float)
+    s.add_argument("--reason", default="", help="why these confidences")
+    s.add_argument("--origin", choices=ORIGINS, help="where the statement comes from (default: from the kind)")
+    s.add_argument("--vs-root", choices=["weaker", "equivalent", "stronger"], help="strength compared with the root")
+    s.add_argument("--open-problem", choices=["yes", "no"], help="is this statement itself a known unsolved problem?")
     s.add_argument("--cost", type=float, default=1.0)
     s.add_argument("--tags", default="")
     s.add_argument("--testable", action="store_true", help="has computable small cases")
-    s.add_argument("--provenance", default="")
+    s.add_argument("--source", "--provenance", dest="provenance", default="", help="reference: paper, theorem number, link, file")
     s.add_argument("--no-check", action="store_true")
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_add_node)
@@ -1548,7 +2199,11 @@ def main(argv=None):
 
     s = sub.add_parser("set", help="edit fields of a node or edge")
     s.add_argument("id")
-    s.add_argument("--status", choices=["open", "informal", "external", "library", "refuted", "archived"])
+    s.add_argument("--status", choices=["open", "informal", "cited", "external", "library", "refuted", "archived"])
+    s.add_argument("--source", help="reference for a cited result")
+    s.add_argument("--origin", choices=ORIGINS)
+    s.add_argument("--vs-root", choices=["weaker", "equivalent", "stronger"])
+    s.add_argument("--open-problem", choices=["yes", "no"])
     s.add_argument("--glue-status", choices=["sketch", "broken"])
     s.add_argument("--searched", action="store_true")
     s.add_argument("--testable", choices=["yes", "no"])
@@ -1559,12 +2214,20 @@ def main(argv=None):
     s.add_argument("--module")
     s.set_defaults(fn=cmd_set)
 
+    s = sub.add_parser("cap", help="show or change the cap for items as hard as an open problem")
+    s.add_argument("--set", type=float)
+    s.add_argument("--reason", help="why the default does not fit; required with --set, shown on the board")
+    s.add_argument("--default", action="store_true", help="back to the default")
+    s.set_defaults(fn=cmd_cap)
+
     s = sub.add_parser("elicit", help="(re)set confidence; --critic averages in an independent review")
     s.add_argument("id")
     s.add_argument("--s-true", type=float, required=True)
     s.add_argument("--s-prove", type=float, required=True)
     s.add_argument("--cost", type=float)
     s.add_argument("--critic", action="store_true")
+    s.add_argument("--reason", required=True, help="why these numbers; required")
+    s.add_argument("--vs-root", choices=["weaker", "equivalent", "stronger"], help="strength compared with the root")
     s.set_defaults(fn=cmd_elicit)
 
     s = sub.add_parser("log", help="record an action and its outcome; updates beliefs")
@@ -1581,9 +2244,22 @@ def main(argv=None):
     s = sub.add_parser("audit", help="build, check axioms/sorry/fingerprints, verify glue, assemble Final")
     s.set_defaults(fn=cmd_audit)
 
-    s = sub.add_parser("import", help="import theorems of existing Lean modules as nodes")
-    s.add_argument("--modules", required=True)
+    s = sub.add_parser("import", help="import theorems of Lean modules, or a Markdown/JSON list of results, as nodes")
+    s.add_argument("--modules", help="comma-separated Lean modules of this project")
+    s.add_argument("--list", help="a .md or .json file, or a folder of them; registered, so that `pg next` warns when it moves ahead")
+    s.add_argument("--origin", choices=ORIGINS, help="origin of the entries that do not say (default local)")
+    s.add_argument("--levels", help="status for each level used in the list, e.g. 'A=cited,B=external,draft=informal' (longest prefix wins)")
+    s.add_argument("--only", help="import only ids matching this regular expression")
+    s.add_argument("--id-pattern", help="regular expression of an id (default: letters, dashes and a final number, like LEM-012)")
+    s.add_argument("--dry-run", action="store_true", help="show what would be imported")
     s.set_defaults(fn=cmd_import)
+
+    s = sub.add_parser("sync", help="bring the graph up to date with the registered lists and imported Lean modules")
+    s.set_defaults(fn=cmd_sync)
+
+    s = sub.add_parser("migrate", help="update a graph made before 0.3 (origins, cited results)")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_migrate)
 
     s = sub.add_parser("next", help="recommend next action(s)")
     s.add_argument("--batch", type=int, default=1)
@@ -1628,7 +2304,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_calib)
 
     a = p.parse_args(argv)
-    if a.cmd in ("audit", "import") or (a.cmd == "add-node" and getattr(a, "stmt", None) and not a.no_check):
+    if a.cmd == "audit" or (a.cmd == "import" and a.modules) or (a.cmd == "add-node" and getattr(a, "stmt", None) and not a.no_check):
         if not shutil.which("lake"):
             die("`lake` not found on PATH (install elan)")
     a.fn(a)

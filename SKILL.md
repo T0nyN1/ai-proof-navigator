@@ -3,7 +3,7 @@ name: ai-proof-navigator
 description: Long-horizon Lean 4 theorem proving with a persistent proof route graph — an AND/OR hypergraph of the target, lemmas, proof steps and failed attempts, kept in proofgraph/ across sessions. Every result is audited by the Lean kernel (no sorry, standard axioms only, statement fingerprints, assembled Final theorem). The next action is chosen by expected gain in P(prove the root) per unit cost, from stated confidences updated by outcomes. Use when the user wants to prove a theorem or attack a conjecture in Lean over many steps or sessions, asks which lemma or route to try next, wants a proof roadmap, lemma decomposition, failure log or proof board (证明导航 / 证明路线图 / 定理网络 / 引理分解 / 失败记录 / 看板), wants to see or visualize the theorem network, or a proofgraph/ directory exists. Works with the lean4 plugin (cameronfreer/lean4-skills) and lean-lsp-mcp when installed.
 ---
 
-# AI Proof Navigator v0.2
+# AI Proof Navigator v0.3
 
 This skill is the **strategy layer**: it decides what to prove, in what order, and which routes are dead. The **tactic layer** (filling the `sorry`s in one file) belongs to the lean4 plugin's workflows and lean-lsp-mcp. When they are not installed, use the built-in procedure in section 5.
 
@@ -26,6 +26,8 @@ Language: talk to the user in their own language. `ROUTEMAP.md` and `BOARD.html`
 4. **Do not repeat a failure.** Before an ATTEMPT, run `pg failures <id>` and state in `--differs-from` how this one differs from the earlier ones. If you cannot name a difference, skip the ATTEMPT and do an EXPAND or a TEST.
 5. **Pass on diagnostics, not failed proofs.** Whoever makes the attempt (you or a subagent) gets only the statement, the proved lemmas available, the goals earlier attempts got stuck on, the error messages and the lessons. Do not hand over the text of a failed proof: there is evidence that it makes the next attempt worse.
 6. **State confidence before the attempt, using the bins** 0.05, 0.15, 0.3, 0.5, 0.7, 0.85, 0.95. Give two numbers: `--s-true` (the statement is true) and `--s-prove` (one standard attempt proves it, if it is true). Do not revise them afterwards; `pg log` does the updating.
+   - **Give the reason too** (`--reason`; `pg elicit` refuses without it): what makes the statement plausible, and what makes it provable in one attempt.
+   - **If the target is an open problem, judge each leaf against it**: `--vs-root weaker|equivalent|stronger`, and `--open-problem yes` for a leaf that is a known unsolved problem itself. A leaf that is as hard as an open target is capped near 0, and all leaves that would settle the target alone count as one chance: adding another restatement does not raise the score. Restating an open problem does not make it easier.
 7. **`pg log` every action**, including failures, cheap actions and EXPAND. Classify failures correctly:
    - `stuck`: stuck on the mathematics;
    - `lean_error`: a formalization obstacle, such as a missing API or a type class problem;
@@ -36,7 +38,7 @@ Language: talk to the user in their own language. `ROUTEMAP.md` and `BOARD.html`
 ## 2. Before you start
 
 - `pg` needs `lake` (from elan) and Python 3.9+, nothing else.
-- On a new machine, run the self test once (no network, about half a minute): `python3 ~/.claude/skills/ai-proof-navigator/tests/selftest.py`. All 18 checks should say PASS.
+- On a new machine, run the self test once (no network, about half a minute): `python3 ~/.claude/skills/ai-proof-navigator/tests/selftest.py`. All 27 checks should say PASS.
 - Recommended but not required: the lean4 plugin (`/lean4:autoprove` and others) and lean-lsp-mcp (`lean_goal`, `lean_multi_attempt`, `lean_loogle` and others). Look for skills starting with `lean4:` or MCP tools starting with `lean_` in the current session. If there are none, use section 5's built-in procedure. Do not install them yourself; tell the user about `install.sh` in the skill's folder.
 
 ## 3. First use: building the graph
@@ -45,12 +47,15 @@ The full procedure is in `references/seeding.md`. In short:
 
 1. **Find or create a Lake project.** Prefer the user's existing Lake project, so that its Mathlib is reused. Put the target theorem in a Lean file (`:= by sorry`) that compiles. **`pg add-node`, `add-edge` and `audit` write files into the Lake project, in the directory of `--module-prefix`** (such as `<Lib>/PG/N3.lean` and `Final.lean`), and `pg audit` runs `lake build`. Tell the user where files will be written and get their agreement first. If they do not want their project touched, create a separate Lake project.
 2. **Create the graph.** Run `pg init --lean-root <Lake project> --module-prefix <Lib>.PG --root-decl <full name of the target> --root-module <its module> --informal "<statement in words>"`, then `pg audit` to register the root's fingerprint.
+   - Add `--open-problem yes` if the target is unsolved, `no` if it is a known theorem. It decides whether leaves equivalent to the root are capped (`references/scoring.md`, section 2.5).
    - Agree with the user how much to spend and record it with `pg budget --set <standard attempts>` (or `--budget N` at init). With a budget, `pg next` estimates the chance of finishing each route within what is left.
    - Check separately that the root statement is faithful: definitions, index ranges, natural-number subtraction, quantifiers. Ideally an independent subagent does this, seeing only the original problem and the Lean statement.
 3. **Bring in existing work.**
    - `pg import --modules A,B` (after `lake build A B`) imports the Lean theorems already in the project and classifies them as proved or open by their axioms.
-   - Add lemmas from registries and notes with `pg add-node`; without a Lean statement they start as informal nodes.
-   - Use `--kind external` for results from the literature.
+   - Add lemmas from registries and notes with `pg add-node`; without a Lean statement they start as informal nodes, also when there is a proof on paper.
+   - **Published results:** `pg add-node --kind cited --source "<paper, theorem number, link>"` for a theorem you accept as proved. The score takes it as given; the final theorem still needs it in Lean. Use `--kind external` for a claim you do not rely on yet, such as an unreviewed preprint.
+   - **A list or library of results** (Markdown or JSON): `pg import --list <file or folder> --origin literature|local|mathlib --levels "A=cited,B=external,..."`; look at `--dry-run` first. The list is registered, and `pg next` raises `BEHIND` when it has entries the graph lacks. Then run `pg sync`. The format is in `references/seeding.md`, section 2.
+   - The graph should show three things: the problem, the published results that can be used now, and the local work. It is a stock of usable results for choosing routes, not a history of the field.
    - Record routes known to fail with `pg log <id> --action ATTEMPT --outcome stuck --cost <spent> --lesson "<source and reason>"`. Their cost counts as spent, so set the budget afterwards and include it (`pg budget` shows what is spent). `--cost 0` avoids that, but then the failure does not change the beliefs.
 4. **Research.** Look in Mathlib (`exact?`, Loogle, LeanSearch), the literature, formal-conjectures and Zulip.
 5. **First decomposition.** Propose 2–4 routes to the root that share as little as possible.
@@ -75,6 +80,7 @@ By default `pg next` picks the action with the largest expected gain in P(root p
 
 - a route graph folded by group, conclusions above and premises below, where ● means that all premises are needed;
 - for each statement: its text, Lean name, probability estimates, the routes that prove it and all its attempts;
+- where each statement comes from (the problem, published, local, Mathlib), as a card colour and a tag, with a filter;
 - tabs for attempts and candidate routes, search, filters by status, and a Settings button (bottom left) for light or dark appearance, interface language, animation and the minimap.
 
 Generate it when the user wants the overall picture, or when you report at the end of a session, and give them the path. `--no-score` skips the Monte Carlo step, which is faster on large graphs.
@@ -86,6 +92,12 @@ Generate it when the user wants the overall picture, or when you report at the e
 - `SUSPECT-FALSE`: repeated failures have lowered the probability that it is true. Look for a counterexample first.
 - `TAINTED`: a forbidden axiom or construct was used, or a glue theorem has the wrong type.
 - `DRIFT`: the Lean statement of a node or glue theorem was changed.
+- `BEHIND`: a registered list or an imported Lean module has moved on. Run `pg sync` before you choose a route.
+- `NO-REASON`, `UNJUDGED`: a leaf on an active route has no reason for its confidence, or has not been compared with an open root. Fix this before trusting the score.
+- `OPTIMISTIC`: P(root) is high although the root is an open problem. Some leaf is rated too high; go through the reasons.
+- `CAP`: `hard_cap` was changed without a reason. Change it only with `pg cap --set X --reason "..."`; the board shows both.
+- `CONDITIONAL`: the root follows once the cited results are accepted. It is **not proved**; what is left is to formalize them.
+- `LIBRARY`: a node marked as a library theorem does not exist in Lean, or uses `sorry`.
 
 **How to do each action:**
 
@@ -146,7 +158,7 @@ Template for a subagent's task:
   - the nodes and glue used;
   - the list of axioms;
   - `external_assumptions`, if it is not empty: name the literature results involved.
-- **Conditional results:** an `external` node is scored like an open one, and `pg next` may suggest proving it yourself. As long as it is not proved, a route that rests on it never makes the root derivable, and `pg` does not assemble a conditional theorem for you. Tell the user which assumption is missing. If they want the conditional theorem, state it explicitly with the assumption as a hypothesis.
+- **Conditional results:** a `cited` node counts as given in the score, but not in the proof: with it the best you can report is "follows from <cited results>, not yet formalized". An `external` node is scored like an open one, and `pg next` may suggest proving it yourself. As long as it is not proved, a route that rests on it never makes the root derivable, and `pg` does not assemble a conditional theorem for you. Tell the user which assumption is missing. If they want the conditional theorem, state it explicitly with the assumption as a hypothesis.
 - **No hope left:** P(root) stays very low, both on the current graph and counting EXPAND, and the nodes have been expanded repeatedly. Stop. Tell the user the best routes in ROUTEMAP, where each one is stuck and what you suggest, and let them decide.
 - **Out of quota or time:** run `pg render` and `pg board` first, leave a note in the project's log if it has one, and continue next time from `pg next`.
 - **Calibration:** since 0.2 `pg` only diagnoses calibration and no longer fits or applies a map. The old Platt map mixed up "false" and "hard to prove", and did harm in simulation. For calibration to become usable, direct evidence of truth has to be recorded:
